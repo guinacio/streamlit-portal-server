@@ -10,6 +10,7 @@ authors = [{ name = "Guilherme Inácio" }]
 dependencies = [
     "argon2-cffi>=25.1",
     "fastapi>=0.163",
+    "h11>=0.16",
     "httpx>=0.28.1",
     "jinja2>=3.1",
     "pillow>=12.2",

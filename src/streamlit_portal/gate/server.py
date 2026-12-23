@@ -12,8 +12,10 @@ import time
 from collections.abc import Iterator
 from typing import Any
 
+import h11
 import uvicorn
 from starlette.types import Receive, Send
+from uvicorn.protocols.http.h11_impl import H11Protocol
 
 from ..config import Config
 from ..core import activity, apps, sessions, users
@@ -23,7 +25,7 @@ from ..core.identity import HEADER, Identity, sign
 from ..core.types import App, Session, User
 from . import guard, ws
 from .connections import Connections
-from .headers import RawHeaders, Upstream, Visit
+from .headers import RawHeaders, Upstream, Visit, expire_session
 from .http import HttpForwarder
 from .loopback import Unreachable
 from .pages import PATHS, Pages, login_url, notice
@@ -41,8 +43,8 @@ class Gate:
         self.ui_key = ui_key
         self.ui_port = ui_port
         self.setup_done = asyncio.Event()
-        self.pages = Pages(config, db, self.setup_done.set)
         self.resolver = Resolver(config, db)
+        self.pages = Pages(config, db, self.resolver, self.setup_done.set)
         self.connections = Connections(db)
         self.http = HttpForwarder()
         self._own_ports = {config.port, ui_port, *config.app_ports}
@@ -69,12 +71,14 @@ class Gate:
         place = self.resolver.resolve(scope)
         is_http = scope["type"] == "http"
 
-        async def refuse(status: int, *page: Any) -> None:
+        async def refuse(status: int, *page: Any, headers: RawHeaders | None = None) -> None:
             if not is_http:
                 await receive()
-                await ws.deny(scope, send, status)
+                await ws.deny(scope, send, status, headers)
             else:
-                await notice(place, status, *page)(scope, receive, send)
+                answer = notice(place, status, *page)
+                answer.raw_headers += headers or []
+                await answer(scope, receive, send)
 
         if place.kind == "unknown_host":
             return await refuse(
@@ -85,9 +89,15 @@ class Gate:
         if is_http and scope["method"] in ("TRACE", "CONNECT"):
             return await refuse(405, "Not supported", "This method is not supported.")
 
+        if is_http and {b"content-length", b"transfer-encoding"} <= {
+            name for name, _ in scope["headers"]
+        }:
+            # Two lengths for one body. Nobody sends this by accident.
+            return await refuse(400, "Bad request", "The request gives its length twice.")
+
         if is_http and place.kind == "portal" and self._is_page(scope["path"]):
             scope["portal.place"] = place
-            return await self.pages.api(scope, receive, send)
+            return await self.pages(scope, receive, send)
         if not users.any_exist(self.db):
             if is_http and place.kind == "portal" and guard.is_navigation(scope):
                 return await self._redirect(scope, receive, send, "/setup")
@@ -101,13 +111,15 @@ class Gate:
         if reason == "bad_origin":
             return await refuse(403, "Request refused", "It came from another address.")
         if reason in ("no_session", "password_change"):
-            if not guard.is_navigation(scope):
-                return await refuse(401, "Signed out", "Sign in to continue.")
             path = scope["raw_path"].decode("latin-1")
+            # Otherwise a planted cookie would come back after every new sign-in.
+            clean = expire_session(place.address, path) if admission.conflict else []
+            if not guard.is_navigation(scope):
+                return await refuse(401, "Signed out", "Sign in to continue.", headers=clean)
             if scope["query_string"]:
                 path += "?" + scope["query_string"].decode("latin-1")
             # For a page the user has to pass first, sign-in redirects on to it.
-            return await self._redirect(scope, receive, send, login_url(place, path))
+            return await self._redirect(scope, receive, send, login_url(place, path), clean)
         home = ("See your apps", place.address.portal + "/")
         if reason == "disabled":
             return await refuse(403, "This app is turned off",
@@ -128,11 +140,14 @@ class Gate:
         return path in PATHS or path.startswith("/_gate/fonts/")
 
     @staticmethod
-    async def _redirect(scope: Scope, receive: Receive, send: Send, url: str) -> None:
+    async def _redirect(
+        scope: Scope, receive: Receive, send: Send, url: str, headers: RawHeaders | None = None
+    ) -> None:
         await send({"type": "http.response.start", "status": 303, "headers": [
             (b"location", url.encode("latin-1")),
             (b"cache-control", b"no-store"),
             (b"content-length", b"0"),
+            *(headers or []),
         ]})
         await send({"type": "http.response.body", "body": b""})
 
@@ -244,6 +259,38 @@ async def bind_patiently(host: str, port: int, seconds: float = 10) -> socket.so
             await asyncio.sleep(0.2)
 
 
+class PromptProtocol(H11Protocol):
+    """Closes connections that do not finish the header of a request. Uvicorn only
+    limits the pause between two requests, so these would stay open for good."""
+
+    HEADER_WITHIN = 10.0
+    _late: asyncio.TimerHandle | None = None
+
+    def connection_made(self, transport: asyncio.Transport) -> None:  # type: ignore[override]
+        super().connection_made(transport)
+        self._watch()
+
+    def data_received(self, data: bytes) -> None:
+        super().data_received(data)
+        self._watch()
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        self._stop_watching()
+        super().connection_lost(exc)
+
+    def _watch(self) -> None:
+        if self.conn.their_state is not h11.IDLE:
+            self._stop_watching()
+        elif self._late is None:
+            # Not started again with every byte, or one byte at a time would do.
+            self._late = self.loop.call_later(self.HEADER_WITHIN, self.transport.abort)
+
+    def _stop_watching(self) -> None:
+        if self._late is not None:
+            self._late.cancel()
+            self._late = None
+
+
 class GateServer(uvicorn.Server):
     def __init__(self, gate: Gate) -> None:
         config = gate.config
@@ -256,6 +303,7 @@ class GateServer(uvicorn.Server):
             proxy_headers=False,
             server_header=False,
             date_header=False,
+            http=PromptProtocol,
             ws="websockets-sansio",
             ws_max_size=ws.MAX_MESSAGE,
             timeout_graceful_shutdown=3,

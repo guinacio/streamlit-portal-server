@@ -92,14 +92,18 @@ def _free_slug(conn: sqlite3.Connection, name: str) -> str:
 
 
 def _free_public_port(db: Database, conn: sqlite3.Connection) -> int | None:
-    """The first open pool port nobody uses. None when there is no pool (hostnames)."""
+    """An open pool port nobody uses. None when there is no pool (hostnames).
+
+    Browsers keep an app's stored data and service workers under its address. The port
+    that has been free longest is the least likely to pass them on to another app.
+    """
     pool = settings.app_ports(db)
     if not pool:
         return None
     used = {r["public_port"] for r in conn.execute("SELECT public_port FROM apps")}
-    for port in pool:
-        if port not in used:
-            return port
+    released = settings.released_ports(db)
+    if free := [port for port in pool if port not in used]:
+        return min(free, key=lambda port: released.get(str(port), 0.0))
     raise Invalid(
         f"All {len(pool)} app ports are in use. Raise app_port_count in portal.toml "
         "and restart the portal."
@@ -204,6 +208,8 @@ def delete(db: Database, actor: User, app_id: int) -> None:
         require_admin(conn, actor)
         app = _must_get(db, app_id)
         conn.execute("DELETE FROM apps WHERE id = ?", (app_id,))
+        if app.public_port is not None:
+            settings.note_released_port(db, app.public_port)
         activity.record(conn, "app_removed", actor, detail=app.name)
 
 

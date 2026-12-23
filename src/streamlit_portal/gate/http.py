@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any
 
 import httpx
@@ -49,6 +50,8 @@ class HttpForwarder:
         self._client = httpx.AsyncClient(
             trust_env=False,  # never send local traffic to a proxy named in the environment
             follow_redirects=False,
+            # Cookies belong to the browser. The client would keep every one it sees.
+            cookies=CookieJar(DefaultCookiePolicy(allowed_domains=[])),
             timeout=httpx.Timeout(None, connect=5),
             limits=httpx.Limits(
                 max_connections=None, max_keepalive_connections=20, keepalive_expiry=2

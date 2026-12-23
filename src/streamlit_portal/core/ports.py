@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import http.client
 import socket
+import threading
+import time
+from contextlib import suppress
 
 from .errors import Invalid
 
@@ -66,27 +69,59 @@ def get(port: int, path: str, *, timeout: float = 3, limit: int = 65536) -> tupl
     """One GET to a loopback port: status, content type and the start of the body.
 
     Redirects are not followed. Raises OSError or HTTPException when nothing there
-    speaks HTTP.
+    speaks HTTP. ``timeout`` covers the whole request, so a page that sends one byte
+    at a time cannot hold a check. A body that is still coming then is cut short.
     """
     error: OSError | None = None
     for host in LOOPBACK:
         conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        deadline = time.monotonic() + timeout
+        stop: threading.Timer | None = None
         try:
+            conn.connect()
+            stop = threading.Timer(
+                max(0.0, deadline - time.monotonic()), _hang_up, [conn.sock]
+            )
+            stop.daemon = True
+            stop.start()
             headers = {"Accept": "text/html,*/*", "User-Agent": CHECK_AGENT}
             conn.request("GET", path, headers=headers)
             response = conn.getresponse()
             kind = response.headers.get("Content-Type", "").lower()
-            return response.status, kind, response.read(limit)
+            return response.status, kind, _start_of(response, limit, deadline)
         except ConnectionRefusedError as refused:
             error = refused
         finally:
+            if stop is not None:
+                stop.cancel()
             conn.close()
     raise error or ConnectionRefusedError()
 
 
+def _hang_up(sock: socket.socket) -> None:
+    """Closing both directions wakes a read that is waiting in another thread."""
+    with suppress(OSError):
+        sock.shutdown(socket.SHUT_RDWR)
+
+
+def _start_of(response: http.client.HTTPResponse, limit: int, deadline: float) -> bytes:
+    body = b""
+    while len(body) < limit:
+        try:
+            part = response.read1(limit - len(body))
+        except (OSError, http.client.HTTPException):
+            if time.monotonic() < deadline:
+                raise
+            break
+        if not part:
+            break
+        body += part
+    return body
+
+
 def speaks_http(port: int) -> bool:
     try:
-        get(port, "/")
+        get(port, "/", limit=0)
     except (OSError, http.client.HTTPException):
         return False
     return True

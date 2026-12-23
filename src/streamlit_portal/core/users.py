@@ -7,6 +7,7 @@ import secrets
 import sqlite3
 import time
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 
 from . import activity, passwords, throttle
 from .access import require_admin
@@ -66,9 +67,25 @@ class SignInFailed(NotAllowed):
         )
 
 
-def _check_password(
-    db: Database, username: str, password: str, client_ip: str
-) -> User:
+@dataclass(frozen=True, slots=True)
+class Checked:
+    """A user whose password was just checked, and the stored hash it matched. Hashing
+    takes a while, so the hash shows later whether the password changed meanwhile."""
+
+    user: User
+    password_hash: str = field(repr=False)
+
+
+def require_unchanged(conn: sqlite3.Connection, checked: Checked) -> None:
+    """Call inside the write that relies on the check."""
+    row = conn.execute(
+        "SELECT password_hash, active FROM users WHERE id = ?", (checked.user.id,)
+    ).fetchone()
+    if row is None or not row["active"] or row["password_hash"] != checked.password_hash:
+        raise SignInFailed
+
+
+def sign_in(db: Database, username: str, password: str, client_ip: str) -> Checked:
     row = db.connection().execute(
         f"{_SELECT} WHERE u.username = ?", (username.strip(),)
     ).fetchone()
@@ -90,11 +107,7 @@ def _check_password(
             activity.record(conn, "sign_in_failed", None, detail=f"{name} from {client_ip}")
         raise SignInFailed
     throttle.succeeded(db, keys)
-    return _user(row)
-
-
-def sign_in(db: Database, username: str, password: str, client_ip: str) -> User:
-    return _check_password(db, username, password, client_ip)
+    return Checked(_user(row), row["password_hash"])
 
 
 # Changes
@@ -185,16 +198,18 @@ def delete(db: Database, actor: User, user_id: int) -> None:
 
 def change_own_password(
     db: Database, user: User, current: str, new: str, client_ip: str
-) -> None:
+) -> Checked:
     """Change it and end every session, the caller's too. The caller starts a new one."""
-    _check_password(db, user.username, current, client_ip)
+    checked = sign_in(db, user.username, current, client_ip)
     if new == current:
         raise Invalid("Choose a password you are not using now.")
     passwords.check_rules(new, user.username)
     hashed = passwords.hash_password(new)
     with db.write() as conn:
+        require_unchanged(conn, checked)
         _store_password(conn, user.id, hashed, must_change=False)
         activity.record(conn, "password_changed", user)
+        return Checked(_must_get(db, user.id), hashed)
 
 
 def reset_password(db: Database, actor: User | None, user_id: int) -> str:

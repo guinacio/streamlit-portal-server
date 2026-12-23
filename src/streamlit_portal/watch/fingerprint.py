@@ -24,8 +24,20 @@ def _json(port: int, path: str) -> object:
         return None
     try:
         return json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):  # deeply nested JSON raises the second
         return None
+
+
+def _title(page: bytes) -> str:
+    """Every step looks at each byte once. One pattern for the whole element would take
+    seconds on a page made of opening tags, and the gate waits for it."""
+    opening = re.search(rb"<title(?:\s[^<>]{0,200})?>", page, re.IGNORECASE)
+    if opening is None:
+        return ""
+    end = page.lower().find(b"</title", opening.end())
+    if end < 0:
+        return ""
+    return _clean(html.unescape(page[opening.end():end].decode("utf-8", "replace")))
 
 
 def _clean(title: str) -> str:
@@ -38,8 +50,7 @@ def identify(port: int) -> tuple[Framework, str] | None:
         status, kind, page = ports.get(port, "/")
     except (OSError, http.client.HTTPException):
         return None
-    found = re.search(rb"<title[^>]*>(.*?)</title>", page, re.IGNORECASE | re.DOTALL)
-    title = _clean(html.unescape(found[1].decode("utf-8", "replace"))) if found else ""
+    title = _title(page)
 
     code, _, body = _get(port, "/_stcore/health")
     if code == 200 and body.strip() == b"ok":

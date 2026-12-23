@@ -16,7 +16,10 @@ PATHS = {"streamlit": "/_stcore/health", "marimo": "/health"}
 def measure(app: App, slow_ms: int) -> tuple[HealthState, int | None]:
     started = time.perf_counter()
     try:
-        status, _, _ = ports.get(app.target_port, PATHS.get(app.framework, "/"), timeout=10)
+        # The status is enough. Some pages, such as event streams, never end.
+        status, _, _ = ports.get(
+            app.target_port, PATHS.get(app.framework, "/"), timeout=10, limit=0
+        )
     except (OSError, http.client.HTTPException):
         return "offline", None
     latency = max(1, round((time.perf_counter() - started) * 1000))

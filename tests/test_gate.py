@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import re
 import socket
+import threading
 import time
 from collections.abc import Iterator
+from pathlib import Path
 
 import httpx
 import pytest
-from servers import PASSWORD, Recorder, RunningGate, wait_for
+from servers import PASSWORD, Recorder, RunningGate, checked, wait_for
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import ClientConnection, connect
 
+from streamlit_portal.config import Config
 from streamlit_portal.core import activity, groups, identity, sessions, users
 from streamlit_portal.core.types import App
+from streamlit_portal.gate import pages
+from streamlit_portal.gate.server import Gate, PromptProtocol
 
 HTML = {"accept": "text/html"}
 
@@ -136,7 +143,11 @@ def test_without_a_session(gate: RunningGate, app: App, recorder: Recorder) -> N
     with gate.client() as client:
         page = client.get(f"{gate.app_url(app)}/deep?x=1", headers=HTML)
         assert page.status_code == 303
-        assert page.headers["location"] == f"{gate.url}/login?next=sales%2Fdeep%3Fx%3D1"
+        assert page.headers["location"] == f"{gate.url}/login?next={app.public_port}%2Fdeep%3Fx%3D1"
+        # Before signing in, an app and an unused address look the same.
+        unused = gate.config.app_ports[-1]
+        page = client.get(f"http://localhost:{unused}/deep?x=1", headers=HTML)
+        assert page.headers["location"] == f"{gate.url}/login?next={unused}%2Fdeep%3Fx%3D1"
         assert client.get(gate.app_url(app)).status_code == 401
     for bad in (None, "x" * 43, "", "' OR 1=1 --"):
         with pytest.raises(InvalidStatus) as refused:
@@ -197,6 +208,27 @@ def test_requests_from_another_origin(
     assert recorder.requests == []
 
 
+def test_an_app_cannot_load_or_frame_another(
+    gate: RunningGate, app: App, recorder: Recorder, client: httpx.Client
+) -> None:
+    def status(site: str, mode: str, dest: str) -> int:
+        return client.get(f"{gate.app_url(app)}/do?x=1", headers={
+            "sec-fetch-site": site, "sec-fetch-mode": mode, "sec-fetch-dest": dest,
+        }).status_code
+
+    for site in ("same-site", "cross-site"):
+        assert status(site, "no-cors", "image") == 403
+        assert status(site, "no-cors", "script") == 403
+        assert status(site, "navigate", "iframe") == 403
+    assert recorder.requests == []
+    # A link from the portal, a typed address, and the app's own files.
+    assert status("same-site", "navigate", "document") == 200
+    assert status("none", "navigate", "document") == 200
+    assert status("same-origin", "no-cors", "image") == 200
+    answer = client.get(gate.app_url(app))
+    assert answer.headers["content-security-policy"] == "frame-ancestors 'self'"
+
+
 def test_a_missing_origin_only_passes_for_reading(
     gate: RunningGate, app: App, recorder: Recorder, client: httpx.Client, token: str
 ) -> None:
@@ -223,8 +255,8 @@ def test_forged_headers_do_not_help(
     gate: RunningGate, app: App, recorder: Recorder, token: str
 ) -> None:
     forged = {
-        "x-forwarded-for": "127.0.0.1", "x-forwarded-host": "evil.example",
-        "forwarded": "for=127.0.0.1", "x-portal-user": "root-admin", "x_portal_user": "root-admin",
+        "x-forwarded-for": "10.9.9.9", "x-forwarded-host": "evil.example",
+        "forwarded": "for=10.9.9.9", "x-portal-user": "root-admin", "x_portal_user": "root-admin",
         "x-portal-identity": "forged",
     }
     with gate.client() as client:
@@ -270,13 +302,45 @@ def test_a_planted_second_session_cookie(
         # A dead one beside the real one does no harm. Two live ones are refused.
         assert status(f"portal_session=junk; portal_session={token}") == 200
         assert status(f"portal_session={other}; portal_session={token}") == 401
+        many = "; ".join(f"portal_session={'x' * 40}{n}" for n in range(20))
+        assert status(f"{many}; portal_session={token}") == 200
+
+        # The answer removes the planted one, which may sit on any path.
+        both = {"cookie": f"portal_session={other}; portal_session={token}"}
+        for headers in (both, both | HTML):
+            answer = client.get(f"{gate.app_url(app)}/_stcore/stream", headers=headers)
+            removed = answer.headers.get_list("set-cookie")
+            assert "portal_session=; Path=/_stcore; Max-Age=0" in removed
+        with pytest.raises(InvalidStatus) as refused:
+            ws(gate, app, "/_stcore/stream", token=f"{other}; portal_session={token}")
+        assert "portal_session=; Path=/_stcore; Max-Age=0" in (
+            refused.value.response.headers.get_all("set-cookie"))
+
+
+def test_a_copied_session_is_useless_elsewhere(
+    gate: RunningGate, app: App, recorder: Recorder
+) -> None:
+    """Browsers send cookies to every port of a host, so other services see this one."""
+    person = checked(gate.db, gate.member())
+    copied = sessions.start(gate.db, person, "192.168.1.77")
+    with gate.client(copied) as client:
+        assert client.get(gate.app_url(app)).status_code == 401
+        assert client.get(gate.url).status_code == 401
+    with pytest.raises(InvalidStatus):
+        ws(gate, app, token=copied)
+    assert recorder.requests == []
 
 
 def test_if_the_database_fails_nobody_passes(
     gate: RunningGate, app: App, recorder: Recorder, client: httpx.Client, token: str
 ) -> None:
-    with gate.db.write() as conn:
-        conn.execute("ALTER TABLE sessions RENAME TO broken")
+    with ws(gate, app, token=token) as conn:
+        with gate.db.write() as db:
+            db.execute("ALTER TABLE sessions RENAME TO broken")
+        with pytest.raises(ConnectionClosed) as closed:
+            conn.recv(5)
+        assert closed.value.rcvd is not None and closed.value.rcvd.code == 1008
+    recorder.requests.clear()
     assert client.get(gate.app_url(app), headers=HTML).status_code == 503
     assert client.get(gate.url, headers=HTML).status_code == 503
     with pytest.raises(InvalidStatus) as refused:
@@ -312,6 +376,93 @@ def test_the_path_cannot_change_the_target(
     assert len(recorder.requests) == 3
     assert all(h == f"localhost:{recorder.port}"
                for r in recorder.requests for k, h in r["headers"] if k == "host")
+
+
+def raw(port: int | None, request: str, seconds: float = 5) -> bytes:
+    """Send these bytes and return everything until the gate closes the connection."""
+    with socket.create_connection(("127.0.0.1", port or 0), timeout=seconds) as sock:
+        sock.sendall(request.encode())
+        answer = b""
+        while part := sock.recv(65536):
+            answer += part
+        return answer
+
+
+def test_a_websocket_path_cannot_change_the_target(
+    gate: RunningGate, app: App, recorder: Recorder, token: str
+) -> None:
+    for target in ("@evil.example/x", "evil.example/x", "http://evil.example/x"):
+        answer = raw(app.public_port, (
+            f"GET {target} HTTP/1.1\r\nHost: localhost:{app.public_port}\r\n"
+            f"Origin: {gate.app_url(app)}\r\nCookie: portal_session={token}\r\n"
+            "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        ))
+        assert answer.startswith(b"HTTP/1.1 400"), answer[:80]
+    assert recorder.requests == []
+
+
+def test_websocket_redirects_are_not_followed(
+    gate: RunningGate, app: App, recorder: Recorder, token: str
+) -> None:
+    with pytest.raises(InvalidStatus) as refused:
+        ws(gate, app, "/moved", token)
+    assert refused.value.response.status_code == 502
+    assert [r["path"] for r in recorder.requests] == ["/moved"]
+
+
+def test_a_body_with_two_lengths_is_refused(
+    gate: RunningGate, app: App, recorder: Recorder, token: str
+) -> None:
+    answer = raw(app.public_port, (
+        f"POST / HTTP/1.1\r\nHost: localhost:{app.public_port}\r\n"
+        f"Origin: {gate.app_url(app)}\r\nCookie: portal_session={token}\r\n"
+        "Content-Length: 5\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        "2\r\nhi\r\n0\r\n\r\n"
+    ))
+    assert answer.startswith(b"HTTP/1.1 400")
+    assert recorder.requests == []
+
+
+def test_half_a_request_does_not_stay_open(
+    gate: RunningGate, app: App, client: httpx.Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(PromptProtocol, "HEADER_WITHIN", 0.5)
+    whole = f"GET /_gate/health HTTP/1.1\r\nHost: localhost:{gate.config.port}\r\n\r\n"
+    for first, half in (("", ""), ("", "GET / HT"), (whole, "GET / HT")):
+        with socket.create_connection(("127.0.0.1", gate.config.port), timeout=10) as sock:
+            if first:
+                sock.sendall(first.encode())
+                assert sock.recv(4096).startswith(b"HTTP/1.1 200")
+            sock.sendall(half.encode())
+            began = time.monotonic()
+            with contextlib.suppress(ConnectionResetError):
+                while sock.recv(4096):
+                    pass
+            # Well before the five seconds that a connection may rest between requests.
+            assert time.monotonic() - began < 4
+    # One byte at a time does not buy more time.
+    with (
+        socket.create_connection(("127.0.0.1", gate.config.port), timeout=5) as sock,
+        pytest.raises(ConnectionError),
+    ):
+        for _ in range(40):
+            sock.sendall(b"G")
+            time.sleep(0.1)
+    # A long answer to a complete request is not affected.
+    with client.stream("GET", f"{gate.app_url(app)}/events") as response:
+        began = time.monotonic()
+        for _ in response.iter_lines():
+            if time.monotonic() - began > 1.5:
+                break
+        assert time.monotonic() - began > 1.5
+
+
+def test_the_gate_keeps_no_cookies(gate: RunningGate, app: App, client: httpx.Client) -> None:
+    assert gate.gate is not None
+    answer = client.get(f"{gate.app_url(app)}/many-cookies")
+    assert len(answer.headers.get_list("set-cookie")) == 200
+    assert len(gate.gate.http._client.cookies.jar) == 0
 
 
 def test_the_gate_never_forwards_to_itself(
@@ -370,7 +521,7 @@ def test_the_ui_gets_a_signed_identity(
     assert answer.headers["x-frame-options"] == "DENY"
     [value] = ui.headers("x-portal-identity")
     who = identity.verify(gate.key, value)
-    found = sessions.resolve(gate.db, token)
+    found = sessions.resolve(gate.db, token, "127.0.0.1")
     assert who is not None and found is not None and who.session_id == found[0].id
     assert identity.verify(b"other key", value) is None
     assert identity.verify(gate.key, value, time.time() + 120) is None
@@ -413,15 +564,87 @@ def sign_in(gate: RunningGate, client: httpx.Client, next: str = "/", **change: 
 def test_sign_in_and_out(gate: RunningGate, app: App, recorder: Recorder) -> None:
     gate.admin()
     with gate.client() as client:
-        answer = sign_in(gate, client, "sales/reports?x=1")
+        answer = sign_in(gate, client, f"{app.public_port}/reports?x=1")
         assert answer.headers["location"] == f"{gate.app_url(app)}/reports?x=1"
         cookie = next(c for c in answer.headers.get_list("set-cookie") if "portal_session" in c)
         assert "HttpOnly" in cookie and "SameSite=lax" in cookie and "Domain" not in cookie
         assert client.get(gate.app_url(app)).status_code == 200
 
+        token = client.cookies["portal_session"]
         data = form(client, f"{gate.url}/logout")
         client.post(f"{gate.url}/logout", data=data, headers={"origin": gate.url})
+        assert "portal_session" not in client.cookies
         assert client.get(gate.app_url(app)).status_code == 401
+    # The session itself has ended too, not only the cookie.
+    with gate.client(token) as client:
+        assert client.get(gate.app_url(app)).status_code == 401
+
+
+def test_signing_out_works_beside_a_planted_cookie(gate: RunningGate) -> None:
+    own, planted = gate.token(gate.admin()), gate.token(gate.member())
+    with gate.client() as client:
+        cookies = f"portal_session={planted}; portal_session={own}"
+        page = client.get(f"{gate.url}/logout", headers={"cookie": cookies})
+        assert page.status_code == 200
+        data = dict(re.findall(r'name="(form_token)" value="([^"]*)"', page.text))
+        cookies += f"; portal_form={page.cookies['portal_form']}"
+        client.post(f"{gate.url}/logout", data=data,
+                    headers={"origin": gate.url, "cookie": cookies})
+    for token in (own, planted):
+        assert sessions.resolve(gate.db, token, "127.0.0.1") is None
+
+
+@pytest.mark.parametrize("kind", ["fields", "file"])
+@pytest.mark.parametrize("sized", [True, False])
+def test_long_forms_are_refused_unread(
+    gate: RunningGate, kind: str, sized: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate.admin()
+    parsed: list[object] = []
+    monkeypatch.setattr("starlette.requests.Request._get_form",
+                        lambda *args, **options: parsed.append(args))
+    big = b"x" * 1_000_000
+    if kind == "file":
+        body = (b'--b\r\nContent-Disposition: form-data; name="username"; filename="f"\r\n\r\n'
+                + big + b"\r\n--b--\r\n")
+        content_type = "multipart/form-data; boundary=b"
+    else:
+        body, content_type = b"username=" + big, "application/x-www-form-urlencoded"
+    for path in ("/login", "/setup", "/password", "/logout"):
+        with gate.client() as client:
+            content = body if sized else iter([body[:500_000], body[500_000:]])
+            try:
+                answer = client.post(f"{gate.url}{path}", content=content, headers={
+                    "origin": gate.url, "content-type": content_type})
+            except httpx.TransportError:
+                continue  # closed while the rest was still being sent
+            assert answer.status_code == 413
+    assert parsed == []
+
+
+def test_a_form_from_elsewhere_is_refused_unread(
+    gate: RunningGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate.admin()
+    parsed: list[object] = []
+    monkeypatch.setattr("starlette.requests.Request._get_form",
+                        lambda *args, **options: parsed.append(args))
+    with gate.client() as client:
+        for headers in ({}, {"origin": "http://evil.example"}):
+            assert client.post(f"{gate.url}/login", data={"username": "a"},
+                               headers=headers).status_code == 403
+    assert parsed == []
+
+
+def test_a_form_that_never_ends_is_dropped(
+    gate: RunningGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pages, "FORM_WITHIN", 0.5)
+    answer = raw(gate.config.port, (
+        f"POST /login HTTP/1.1\r\nHost: localhost:{gate.config.port}\r\nOrigin: {gate.url}\r\n"
+        "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 50\r\n\r\nuser"
+    ), seconds=10)
+    assert answer.startswith(b"HTTP/1.1 408")
 
 
 def test_a_new_session_at_every_sign_in(gate: RunningGate) -> None:
@@ -435,11 +658,23 @@ def test_a_new_session_at_every_sign_in(gate: RunningGate) -> None:
         page.cookies.set("portal_session", first)
         # Signed in already, so the form is skipped.
         assert page.get(f"{gate.url}/login").status_code == 303
+    # Signing in from a form that was still open replaces the session, never reuses it.
+    with gate.client() as client:
+        page = client.get(f"{gate.url}/login")
+        data = dict(re.findall(r'name="(form_token|next)" value="([^"]*)"', page.text))
+        answer = client.post(
+            f"{gate.url}/login", data={**data, "username": "root-admin", "password": PASSWORD},
+            headers={"origin": gate.url, "cookie":
+                     f"portal_form={page.cookies['portal_form']}; portal_session={first}"},
+        )
+        assert answer.cookies["portal_session"] != first
+    assert sessions.resolve(gate.db, first, "127.0.0.1") is None
     assert len(sessions.of_user(gate.db, gate.admin(), gate.admin().id)) == 1
 
 
 @pytest.mark.parametrize("target", [
     "//evil.example", "https://evil.example/", "/\\evil.example", "nothing/here",
+    "9" * 30 + "/x", "\u0661/x", "-1/x",
     "/\r\nSet-Cookie: a=b",
 ])
 def test_sign_in_only_leads_to_our_own_addresses(gate: RunningGate, target: str) -> None:
@@ -489,7 +724,7 @@ def test_the_page_escapes_what_was_typed(gate: RunningGate) -> None:
 def test_first_password_change(gate: RunningGate, app: App) -> None:
     _user, once = users.create(gate.db, gate.admin(), username="new")
     with gate.client() as client:
-        answer = sign_in(gate, client, "sales/", username="new", password=once)
+        answer = sign_in(gate, client, f"{app.public_port}/", username="new", password=once)
         assert "/password" in answer.headers["location"]
         data = form(client, answer.headers["location"])
         answer = client.post(
@@ -522,6 +757,56 @@ def test_setup_needs_the_code_and_works_once(gate: RunningGate, ui: Recorder) ->
         answer = client.post(f"{gate.url}/setup", headers={"origin": gate.url})
         assert answer.headers["location"] == "/login"
         assert ui.requests == []
+
+
+def test_two_setups_at_once_make_one_administrator(gate: RunningGate) -> None:
+    results: list[object] = []
+
+    def create(name: str) -> None:
+        try:
+            results.append(users.create_first_admin(gate.db, name, "", PASSWORD))
+        except Exception as error:
+            results.append(error)
+
+    threads = [threading.Thread(target=create, args=(f"admin{n}",)) for n in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sum(isinstance(r, users.User) for r in results) == 1
+    assert sum(isinstance(r, users.NotAllowed) for r in results) == 3
+
+
+# HTTPS
+
+
+def test_cookies_over_https(gate: RunningGate, tmp_path: Path) -> None:
+    """The same gate as it is with a certificate, called without a socket."""
+    gate.admin()
+    config = Config(tmp_path, port=8500, tls_cert="cert.pem", tls_key="key.pem")
+    url = "https://localhost:8500"
+
+    async def sign_in_over_https() -> None:
+        secure = Gate(config, gate.db, gate.key, gate.ui_port)
+        transport = httpx.ASGITransport(app=secure)
+        async with httpx.AsyncClient(transport=transport, base_url=url) as client:
+            page = await client.get("/login")
+            data = dict(re.findall(r'name="(form_token|next)" value="([^"]*)"', page.text))
+            answer = await client.post("/login", headers={"origin": url}, data={
+                **data, "username": "root-admin", "password": PASSWORD})
+            cookies = page.headers.get_list("set-cookie") + answer.headers.get_list("set-cookie")
+            assert len(cookies) == 2 and all("; Secure" in c for c in cookies)
+            assert cookies[1].startswith("__Host-portal_session=")
+            assert "Path=/" in cookies[1] and "Domain" not in cookies[1]
+            token = cookies[1].partition("=")[2].partition(";")[0]
+            # The plain name, which a script could plant, counts for nothing.
+            for name, expected in (("__Host-portal_session", 303), ("portal_session", 200)):
+                async with httpx.AsyncClient(transport=transport, base_url=url) as other:
+                    answer = await other.get("/login", headers={"cookie": f"{name}={token}"})
+                    assert answer.status_code == expected
+        await secure.http.close()
+
+    asyncio.run(sign_in_over_https())
 
 
 # Hostname mode

@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from socket import create_server
 from typing import Any
 
 import pytest
 from servers import Recorder, free_block, serve
 
-from streamlit_portal.core import apps, found, health, settings
+from streamlit_portal import run
+from streamlit_portal.config import Config
+from streamlit_portal.core import apps, found, health, ports, settings
 from streamlit_portal.core.db import Database
 from streamlit_portal.core.types import User
 from streamlit_portal.ui import parts
@@ -114,6 +123,99 @@ def test_health_states(db: Database, admin: User, recorder: Recorder) -> None:
     check_all(db)
     states = {a.name: health.current(db)[a.id].state for a in apps.every(db)}
     assert states == {"Fine": "running", "Gone": "offline"}
+
+
+@contextmanager
+def dripping(start: bytes) -> Iterator[int]:
+    """Sends ``start``, then one byte every tenth of a second, and never ends."""
+    done = threading.Event()
+
+    def drip(conn: Any) -> None:
+        with conn:
+            try:
+                conn.sendall(start)
+                while not done.wait(0.1):
+                    conn.sendall(b"x")
+            except OSError:
+                pass
+
+    def accept(server: Any) -> None:
+        while not done.is_set():
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            threading.Thread(target=drip, args=(conn,), daemon=True).start()
+
+    with create_server(("127.0.0.1", 0)) as server:
+        threading.Thread(target=accept, args=(server,), daemon=True).start()
+        try:
+            yield server.getsockname()[1]
+        finally:
+            done.set()
+
+
+def test_a_check_ends_although_the_page_does_not() -> None:
+    with dripping(b"HTTP/1.1 200 OK\r\nX-Slow: ") as port:
+        started = time.monotonic()
+        with pytest.raises((OSError, ports.http.client.HTTPException)):
+            ports.get(port, "/", timeout=1)
+        assert time.monotonic() - started < 3
+    with dripping(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nabc") as port:
+        started = time.monotonic()
+        status, kind, body = ports.get(port, "/", timeout=1)
+        assert time.monotonic() - started < 3
+        assert (status, kind) == (200, "text/event-stream") and body.startswith(b"abc")
+        # An endless page still counts as a running web app.
+        assert ports.speaks_http(port)
+
+
+def test_a_page_of_opening_tags_does_not_hold_the_gate() -> None:
+    for page in ("<title>" * 9000, "<title" * 10000, "<title " * 9000):
+        with serve(site({"/": ("text/html", page)})) as port:
+            started = time.monotonic()
+            assert identify(port) == ("web", "")
+            assert time.monotonic() - started < 1.5
+
+
+def test_a_hostile_page_does_not_stop_the_checks(
+    db: Database, admin: User, recorder: Recorder, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nested = {"/": ("text/html", ""), "/config": ("application/json", "[" * 200_000)}
+    with serve(site(nested)) as hostile, dripping(b"HTTP/1.1 200 OK\r\nX: ") as slow:
+        for name, port in (("Hostile", hostile), ("Fine", recorder.port)):
+            apps.create(db, admin, name=name, target_port=port)
+        with db.write() as conn:  # it answered when it was added
+            conn.execute("UPDATE apps SET target_port = ? WHERE name = 'Hostile'", (slow,))
+        monkeypatch.setattr(exposure, "_connections", lambda: [
+            ("127.0.0.1", hostile, 1), ("0.0.0.0", recorder.port, 2),
+        ])
+        broken: list[int] = []
+
+        def prune(*args: object) -> None:
+            broken.append(1)
+            raise RecursionError("a job may fail in any way")
+
+        monkeypatch.setattr(run.activity, "prune", prune)
+        config = Config(tmp_path, scan_ports=str(hostile))
+
+        async def watch() -> None:
+            task = asyncio.create_task(run._background(db, config))
+            fine = next(a for a in apps.every(db) if a.name == "Fine")
+            try:
+                async with asyncio.timeout(40):
+                    while not broken or fine.id not in health.current(db):
+                        await asyncio.sleep(0.1)
+                await asyncio.sleep(1.5)
+                assert not task.done()
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            assert health.current(db)[fine.id].state == "running"
+
+        asyncio.run(watch())
+        assert found.exposures(db, admin)[recorder.port] == "network"
 
 
 def test_history_keeps_the_worst_of_each_half_hour(db: Database, admin: User) -> None:

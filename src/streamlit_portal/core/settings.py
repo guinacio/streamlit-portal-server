@@ -86,6 +86,16 @@ def app_ports(db: Database) -> list[int]:
     return _ports(db, "app_ports")
 
 
+def note_released_port(db: Database, port: int) -> None:
+    """Remember when an app gave its public port back, so it is not reused at once."""
+    _put(db, "released_ports", released_ports(db) | {str(port): time.time()})
+
+
+def released_ports(db: Database) -> dict[str, float]:
+    stored = _get(db, "released_ports")
+    return stored if isinstance(stored, dict) else {}
+
+
 # A note from the UI to the background checks: look again now.
 
 

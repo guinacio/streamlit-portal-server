@@ -7,13 +7,18 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from urllib.parse import quote
 
+from ..core.addresses import Address
 from ..core.types import App, User
 
 type RawHeaders = list[tuple[bytes, bytes]]
 
 SESSION_COOKIE = "portal_session"
+# Browsers refuse this name from a script that adds a path or a domain. It needs HTTPS
+# and one host, so it cannot be used with base_domain.
+HOST_SESSION_COOKIE = "__Host-portal_session"
 FORM_COOKIE = "portal_form"
-_OWN_COOKIES = {SESSION_COOKIE, FORM_COOKIE}
+_OWN_COOKIES = {SESSION_COOKIE, HOST_SESSION_COOKIE.lower(), FORM_COOKIE}
+_PATH_PART = re.compile(r"[\w.~%!$&'()*+,=:@-]+", re.ASCII)
 _PREFIXED = re.compile(r"app\d+_", re.IGNORECASE)
 
 _HOP_BY_HOP = {
@@ -24,8 +29,12 @@ _HOP_BY_HOP = {
 _CLAIMS = {
     "forwarded", "x-real-ip", "x-client-ip", "true-client-ip", "x-original-url",
     "x-rewrite-url", "x-original-host", "x-host", "remote-user", "x-remote-user", "x-user",
+    "x-auth-user", "x-authenticated-user", "x-cluster-client-ip", "cf-connecting-ip",
 }
-_CLAIM_PREFIXES = ("x-forwarded-", "x-portal-", "x-auth-request-")
+_CLAIM_PREFIXES = (
+    "x-forwarded-", "x-portal-", "x-auth-request-", "x-webauth-", "x-authentik-",
+    "remote-", "tailscale-", "cf-access-",
+)
 # These act on the whole host, so one app could sign people out of the portal.
 _HOST_WIDE = {"clear-site-data", "strict-transport-security", "alt-svc"}
 
@@ -68,6 +77,32 @@ def cookie_pairs(headers: Iterable[tuple[bytes, bytes]]) -> list[tuple[str, str]
                 if equals:
                     pairs.append((key.strip(), content.strip()))
     return pairs
+
+
+def session_cookie(address: Address) -> str:
+    alone = address.scheme == "https" and not address.base_domain
+    return HOST_SESSION_COOKIE if alone else SESSION_COOKIE
+
+
+def expire_session(address: Address, path: str) -> RawHeaders:
+    """Remove the session cookie wherever a script could have put one that is sent to
+    ``path``. A script cannot replace the real one, but it can add a second one beside
+    it, on another path or for the whole domain."""
+    name = session_cookie(address)
+    if name == HOST_SESSION_COOKIE:
+        return [(b"set-cookie", f"{name}=; Path=/; Max-Age=0; Secure; HttpOnly".encode())]
+    paths, parent = ["/"], ""
+    for part in path.strip("/").split("/")[:6]:
+        if not _PATH_PART.fullmatch(part):
+            break
+        parent += "/" + part
+        paths += [parent, parent + "/"]
+    domains = dict.fromkeys(["", address.hostname, address.base_domain])
+    return [
+        (b"set-cookie", (f"{name}=; Path={place}; Max-Age=0"
+                         + (f"; Domain={domain}" if domain else "")).encode("latin-1"))
+        for place in paths for domain in domains
+    ]
 
 
 def _is_claim(name: str) -> bool:
@@ -155,7 +190,8 @@ def _set_cookie(value: str, prefix: str) -> str | None:
     if not equals or not name or name.lower() in _OWN_COOKIES or _PREFIXED.match(name):
         return None
     kept = [a for a in attributes if a.partition("=")[0].strip().lower() != "domain"]
-    if any(a.lower() == "httponly" for a in kept):
+    # Browsers also accept a value here, as in "HttpOnly=1".
+    if any(a.partition("=")[0].strip().lower() == "httponly" for a in kept):
         name = prefix + name
     return "; ".join([f"{name}={content}", *kept])
 
@@ -181,13 +217,16 @@ def response_headers(headers: RawHeaders, upstream: Upstream, visit: Visit) -> R
             (b"content-security-policy", b"frame-ancestors 'none'"),
             (b"referrer-policy", b"same-origin"),
         ]
+    else:
+        # Browsers apply this together with a policy the app sends itself.
+        result.append((b"content-security-policy", b"frame-ancestors 'self'"))
     return result
 
 
 def _public_url(url: str, upstream: Upstream, visit: Visit) -> str:
     """Point redirects to the app's private address back at its public one."""
-    for name in ("localhost", "127.0.0.1", "[::1]"):
-        local = f"http://{name}:{upstream.port}"
-        if url.lower().startswith(local) and url[len(local):len(local) + 1] in ("", "/", "?", "#"):
-            return visit.origin + url[len(local):]
-    return url
+    local = re.match(
+        rf"(?:https?:)?//(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0):{upstream.port}"
+        r"(?=[/?#]|$)", url, re.IGNORECASE,
+    )
+    return visit.origin + url[local.end():] if local else url

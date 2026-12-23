@@ -85,19 +85,26 @@ Lost the administrator password? Run `uv run streamlit-portal reset-password <us
 What the portal protects: your apps, from people on the network who have not signed in, and from people who are signed in but not in the right group.
 
 - Passwords are stored with Argon2id. Session tokens are random and only their hash is stored.
-- The session cookie is HttpOnly and never reaches an app.
-- Requests from another web address are refused, including from one app to another.
-- Headers that claim who the visitor is are removed and written again by the gate.
+- The gate never passes the session cookie on to an app.
+- A session only works from the network address where it started. See below.
+- Requests that change something, and WebSockets, are refused when they come from another web address, including from one app to another. Apps cannot show each other in a frame.
+- `Forwarded`, `X-Forwarded-*` and the usual headers for a signed-in user, such as `Remote-User`, `X-WebAuth-User` and `X-Auth-Request-*`, are removed. The gate then writes its own `X-Forwarded-*`. If your app trusts another header, make sure it is not one that visitors can send.
 - Administrators enter a port, never an address. The gate only connects to this machine.
-- Wrong passwords lead to growing delays. Nobody is locked out for good.
+- Wrong passwords lead to growing delays, for the account and for the address.
+- A changed password ends every session, including a sign-in that is still under way.
 - When someone loses access, their open apps close within a few seconds.
 - If the database cannot be read, every request is refused.
+
+**People sign in again when their network address changes**, for example after moving to another Wi-Fi network or turning a VPN on or off. This applies to everyone and cannot be turned off. The reason: browsers send the session cookie to every port of the portal's machine, not only to the portal. Another program on that machine could receive the cookie, and without this rule it could use it to sign in as that person from anywhere.
 
 What it does not protect:
 
 - **Without HTTPS, passwords cross the network unencrypted.** Set a certificate if you do not trust the network.
 - Anyone who can run programs on the machine can reach the apps directly.
-- With ports, all apps share one host name, so cookies that an app's own scripts can read are visible to the other apps. Use `base_domain` if your apps do not trust each other.
+- The address rule does not help between people who reach the portal from the same address, such as behind a reverse proxy or a shared internet connection.
+- With ports, all apps share one host name. Cookies that an app's own scripts can read are visible to the other apps, and an app can set cookies that another app receives. Use `base_domain` if your apps do not trust each other.
+- An app can open a link to another app in a tab. Without HTTPS it can also load addresses of another app as images or scripts, because browsers then do not say where such a request comes from. An app should not change anything on a plain GET request.
+- Someone with many network addresses can keep an account waiting for people who sign in from a new address. Addresses that were used before are not affected.
 - There is no second factor and no single sign-on.
 
 The code has tests for each of these defences. It has not been audited by anyone.
@@ -108,8 +115,7 @@ The code has tests for each of these defences. It has not been audited by anyone
 - [OpenRun](https://github.com/openrundev/openrun), if you want to deploy apps from git.
 - [Posit Connect](https://posit.co/products/enterprise/connect/), if you want a commercial product that hosts the apps.
 
-The gate is written in Python. It suits a small team, not heavy traffic.
-<!-- overhead -->
+The gate is written in Python. It suits a small team, not heavy traffic. On the development machine it added about 3 ms to a small request and 0.3 ms to a WebSocket message and its answer, with one client at a time. `tests/overhead.py` measures this.
 
 ## Work on it
 

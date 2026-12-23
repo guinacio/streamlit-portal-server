@@ -94,7 +94,8 @@ def test_streamlit(browser: Browser, gate: RunningGate) -> None:
 def test_streamlit_disconnects_when_access_ends(browser: Browser, gate: RunningGate) -> None:
     with running("streamlit") as port:
         page = visit(browser, gate, port, "streamlit")
-        expect(page.get_by_text("Plain Streamlit app")).to_be_visible(timeout=60_000)
+        # The field loads after the heading. Without access it could not load any more.
+        expect(page.get_by_label("Your name")).to_be_enabled(timeout=60_000)
         assert gate.gate is not None and gate.gate.connections._open
         user = users.by_username(gate.db, "maria")
         assert user is not None

@@ -82,26 +82,31 @@ class UiProcess:
 
 
 async def _background(db: Database, config: Config) -> None:
+    """Every job runs on its own clock. One that fails is logged and tried again next
+    time, and never stops the others: the exposure warning depends on them."""
     discovery = Discovery(db, config.scan_range())
-    next_health = next_discovery = next_prune = 0.0
-    answered = settings.check_requested_at(db)
+    jobs: list[tuple[Callable[[], None], float]] = [
+        (discovery.run, DISCOVERY_EVERY),
+        (lambda: check_all(db), HEALTH_EVERY),
+        (lambda: activity.prune(db, settings.load(db).activity_days), 3600.0),
+    ]
+    due = [0.0] * len(jobs)
+    answered = 0.0
     while True:
-        now = time.monotonic()
         try:
             asked = settings.check_requested_at(db)
-            if asked > answered:
-                answered, next_health, next_discovery = asked, 0.0, 0.0
-            if now >= next_discovery:
-                await asyncio.to_thread(discovery.run)
-                next_discovery = time.monotonic() + DISCOVERY_EVERY
-            if now >= next_health:
-                await asyncio.to_thread(check_all, db)
-                next_health = time.monotonic() + HEALTH_EVERY
-            if now >= next_prune:
-                activity.prune(db, settings.load(db).activity_days)
-                next_prune = time.monotonic() + 3600
-        except (sqlite3.Error, OSError) as error:
-            log.warning("Background check failed: %s", error)
+        except sqlite3.Error:
+            asked = answered
+        if asked > answered:
+            answered, due[0], due[1] = asked, 0.0, 0.0
+        for number, (job, every) in enumerate(jobs):
+            if time.monotonic() < due[number]:
+                continue
+            try:
+                await asyncio.to_thread(job)
+            except Exception as error:
+                log.warning("Background check failed: %s: %s", type(error).__name__, error)
+            due[number] = time.monotonic() + every
         await asyncio.sleep(1)
 
 

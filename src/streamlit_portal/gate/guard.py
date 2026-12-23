@@ -8,7 +8,7 @@ from ..core import apps, sessions
 from ..core.access import can_open
 from ..core.db import Database
 from ..core.types import Decision, Session, User
-from .headers import SESSION_COOKIE, cookie_pairs
+from .headers import cookie_pairs, session_cookie
 from .resolve import Place, Scope, header
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -19,35 +19,53 @@ class Admission:
     decision: Decision
     session: Session | None = None
     user: User | None = None
+    # Two live sessions came along, so one of the cookies was planted.
+    conflict: bool = False
 
 
 def origin_ok(scope: Scope, place: Place) -> bool:
     """Ports on one host count as the same site, so SameSite cookies do not stop one
     app from calling another. The Origin header does: when a browser sends it, it must
-    be this very address, and requests that change things must have it."""
+    be this very address, and requests that change things must have it.
+
+    Images, scripts and frames are fetched without an Origin. Over HTTPS and on
+    localhost, browsers say in Sec-Fetch-Site where those come from."""
     sent = [v for k, v in scope["headers"] if k == b"origin"]
     if sent:
         return len(sent) == 1 and sent[0].decode("latin-1").lower() == place.origin
-    return scope["type"] == "http" and scope["method"] in SAFE_METHODS
+    if scope["type"] != "http" or scope["method"] not in SAFE_METHODS:
+        return False
+    if header(scope["headers"], b"sec-fetch-site") in ("same-site", "cross-site"):
+        # Only following a link, which opens the page by itself in a tab.
+        return (header(scope["headers"], b"sec-fetch-mode") == "navigate"
+                and header(scope["headers"], b"sec-fetch-dest") == "document")
+    return True
 
 
-def session_of(db: Database, scope: Scope) -> tuple[Session, User] | None:
+def live_sessions(db: Database, scope: Scope, place: Place) -> list[tuple[Session, User]]:
+    """Every live session a request carries. Normally there is one at most."""
+    name = session_cookie(place.address)
+    tokens = dict.fromkeys(v for k, v in cookie_pairs(scope["headers"]) if k == name)
+    client_ip = scope["client"][0]
+    # Browsers keep fewer cookies than this for one host.
+    return [found for t in list(tokens)[:200]
+            if (found := sessions.resolve(db, t, client_ip))]
+
+
+def session_of(db: Database, scope: Scope, place: Place) -> tuple[Session, User] | None:
     """The live session of a request. Two different live ones mean that someone planted
     a cookie, so neither is used."""
-    tokens = {v for k, v in cookie_pairs(scope["headers"]) if k == SESSION_COOKIE}
-    if len(tokens) > 5:
-        return None
-    live = [found for t in tokens if (found := sessions.resolve(db, t))]
+    live = live_sessions(db, scope, place)
     return live[0] if len(live) == 1 else None
 
 
 def admit(db: Database, scope: Scope, place: Place) -> Admission:
     if not origin_ok(scope, place):
         return Admission(Decision(False, "bad_origin"))
-    found = session_of(db, scope)
-    if found is None:
-        return Admission(Decision(False, "no_session"))
-    session, user = found
+    live = live_sessions(db, scope, place)
+    if len(live) != 1:
+        return Admission(Decision(False, "no_session"), conflict=len(live) > 1)
+    session, user = live[0]
     return Admission(can_open(user, place.app), session, user)
 
 

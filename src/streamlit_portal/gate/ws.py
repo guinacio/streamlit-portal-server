@@ -8,12 +8,17 @@ from typing import Any
 
 from starlette.types import Receive, Send
 from websockets.asyncio.client import ClientConnection, connect
-from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
+from websockets.exceptions import (
+    ConnectionClosed,
+    InvalidHandshake,
+    InvalidStatus,
+    InvalidURI,
+)
 from websockets.typing import Origin, Subprotocol
 
 from . import loopback
 from .connections import Connection
-from .headers import Upstream, Visit, request_headers
+from .headers import RawHeaders, Upstream, Visit, request_headers
 from .loopback import Unreachable
 from .resolve import Scope
 
@@ -27,13 +32,22 @@ _HANDSHAKE = {
 }
 
 
-async def deny(scope: Scope, send: Send, status: int) -> None:
+class _Connect(connect):
+    """Redirects are not followed, as with HTTP."""
+
+    def process_redirect(self, exc: Exception) -> Exception | str:
+        return exc
+
+
+async def deny(
+    scope: Scope, send: Send, status: int, headers: RawHeaders | None = None
+) -> None:
     """Refuse a WebSocket before it opens, with a status where the server supports it."""
     if "websocket.http.response" in scope.get("extensions", {}):
         await send({
             "type": "websocket.http.response.start",
             "status": status,
-            "headers": [(b"content-length", b"0")],
+            "headers": [(b"content-length", b"0"), *(headers or [])],
         })
         await send({"type": "websocket.http.response.body", "body": b""})
     else:
@@ -58,7 +72,7 @@ async def _connect(
         path += "?" + scope["query_string"].decode("latin-1")
     address = await loopback.find(upstream.port)
     try:
-        return await connect(
+        return await _Connect(
             f"ws://{host}{path}",
             host=address,
             port=upstream.port,
@@ -96,11 +110,16 @@ async def forward(
     extra: tuple[tuple[str, str], ...] = (),
 ) -> None:
     await receive()  # websocket.connect
+    if not (scope["raw_path"] or b"/").startswith(b"/"):
+        # Joined to the host, "@other/x" would turn the host into a username.
+        return await deny(scope, send, 400)
     try:
         app = await _connect(scope, upstream, visit, user, extra)
     except InvalidStatus as refused:
         status = refused.response.status_code
         return await deny(scope, send, status if status >= 400 else 502)
+    except InvalidURI:
+        return await deny(scope, send, 400)
     except Unreachable:
         return await deny(scope, send, 502)
 

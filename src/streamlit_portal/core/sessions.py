@@ -27,12 +27,15 @@ def _session(row: sqlite3.Row) -> Session:
     )
 
 
-def start(db: Database, user: User, client_ip: str) -> str:
-    """Create a session and return its token. This is the only time it is readable."""
+def start(db: Database, checked: users.Checked, client_ip: str) -> str:
+    """Create a session and return its token. This is the only time it is readable.
+    Refused when the password changed since it was checked."""
+    user = checked.user
     token = secrets.token_urlsafe(32)
     now = time.time()
     lifetime = load_settings(db).session_max_days * 86400
     with db.write() as conn:
+        users.require_unchanged(conn, checked)
         conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
         conn.execute(
             "INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, "
@@ -64,11 +67,16 @@ def _live(db: Database, column: str, value: str | int) -> tuple[Session, User] |
     return _session(row), user
 
 
-def resolve(db: Database, token: str) -> tuple[Session, User] | None:
-    """The live session for a token, or None. Database errors are raised, never hidden."""
+def resolve(db: Database, token: str, client_ip: str) -> tuple[Session, User] | None:
+    """The live session for a token, or None. Database errors are raised, never hidden.
+
+    A token only works from the address it was given to. Browsers send cookies to every
+    port of a host, so another program on this machine may be handed the token.
+    """
     if not 20 <= len(token) <= 100:
         return None
-    return _live(db, "token_hash", _hash(token))
+    found = _live(db, "token_hash", _hash(token))
+    return found if found and found[0].client_ip == client_ip else None
 
 
 def resolve_id(db: Database, session_id: int) -> tuple[Session, User] | None:

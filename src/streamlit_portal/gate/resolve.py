@@ -27,6 +27,9 @@ class Place:
     origin: str
     host: str
     app: App | None = None
+    # What stands for the app in this address: its port, or its name before the domain.
+    # Taken from the request, so it says nothing about whether there is such an app.
+    label: str = ""
 
 
 def header(headers: Iterable[tuple[bytes, bytes]], name: bytes) -> str | None:
@@ -71,7 +74,7 @@ class Resolver:
         if config.base_domain and name.endswith("." + config.base_domain):
             slug = name.removesuffix("." + config.base_domain)
             app = apps.by_slug(self.db, slug)
-            return Place("app" if app else "empty", address, origin, raw, app)
+            return Place("app" if app else "empty", address, origin, raw, app, slug)
         if name not in self._names():
             return Place("unknown_host", address, origin, raw)
 
@@ -80,4 +83,11 @@ class Resolver:
         if port == config.port:
             return Place("portal", address, origin, raw)
         app = apps.by_public_port(self.db, port) if not config.base_domain else None
-        return Place("app" if app else "empty", address, origin, raw, app)
+        return Place("app" if app else "empty", address, origin, raw, app, str(port))
+
+    def app_at(self, label: str) -> App | None:
+        """The app a label leads to."""
+        if self.config.base_domain:
+            return apps.by_slug(self.db, label)
+        port = int(label) if label.isascii() and label.isdigit() and len(label) < 6 else 0
+        return apps.by_public_port(self.db, port)

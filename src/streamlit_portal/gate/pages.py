@@ -14,21 +14,25 @@ from urllib.parse import urlencode
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from jinja2 import Environment, FileSystemLoader
+from starlette.types import Message, Receive, Send
 
 from ..config import Config
-from ..core import apps, passwords, sessions, throttle, users
+from ..core import passwords, sessions, throttle, users
 from ..core.access import can_open
 from ..core.db import Database
 from ..core.errors import PortalError
 from ..core.settings import load as load_settings
 from ..core.types import Session, User
-from .guard import origin_ok, session_of
-from .headers import FORM_COOKIE, SESSION_COOKIE
-from .resolve import Place
+from .guard import live_sessions, origin_ok, session_of
+from .headers import FORM_COOKIE, expire_session, session_cookie
+from .resolve import Place, Resolver, Scope
 
 ASSETS = Path(__file__).parent.parent / "assets"
 FONTS = ((400, "selawk.ttf"), (600, "selawksb.ttf"), (700, "selawkb.ttf"))
 PATHS = {"/login", "/logout", "/setup", "/password", "/_gate/health"}
+# The forms are a few short fields. Anyone may send one, so little is read, and not for long.
+MAX_FORM = 64 * 1024
+FORM_WITHIN = 15.0
 
 _templates = Environment(
     loader=FileSystemLoader(Path(__file__).parent / "templates"), autoescape=True
@@ -69,15 +73,31 @@ def notice(
 
 
 def login_url(place: Place, path: str) -> str:
-    """The sign-in page, with where to go afterwards: ``/page`` or ``app-slug/path``."""
-    target = f"{place.app.slug}{path}" if place.app else path
-    return f"{place.address.portal}/login?{urlencode({'next': target})}"
+    """The sign-in page, with where to go afterwards: ``/page``, or ``9101/path`` for an
+    app. Visitors see this before they sign in, so it does not name the app."""
+    return f"{place.address.portal}/login?{urlencode({'next': place.label + path})}"
+
+
+async def _small_body(receive: Receive) -> bytes | None:
+    """The whole body, or None when it is too long or the browser went away."""
+    body = b""
+    while True:
+        message = await receive()
+        part: bytes = message.get("body", b"")
+        body += part
+        if message["type"] != "http.request" or len(body) > MAX_FORM:
+            return None
+        if not message.get("more_body"):
+            return body
 
 
 class Pages:
-    def __init__(self, config: Config, db: Database, on_setup: Callable[[], None]) -> None:
+    def __init__(
+        self, config: Config, db: Database, resolver: Resolver, on_setup: Callable[[], None]
+    ) -> None:
         self.config = config
         self.db = db
+        self.resolver = resolver
         self.on_setup = on_setup
         self.setup_code = "-".join(
             "".join(secrets.choice("ABCDEFGHJKMNPQRSTUVWXYZ23456789") for _ in range(4))
@@ -88,6 +108,31 @@ class Pages:
         self._checks = asyncio.Semaphore(2)
         self.api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
         self._routes()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Check where a form comes from and how long it is before anything parses it."""
+        if scope["method"] != "POST":
+            return await self.api(scope, receive, send)
+        place: Place = scope["portal.place"]
+
+        async def refuse(status: int, message: str) -> None:
+            await notice(place, status, "Request refused", message)(scope, receive, send)
+
+        if not origin_ok(scope, place):
+            return await refuse(403, "This form was sent from another address.")
+        try:
+            async with asyncio.timeout(FORM_WITHIN):
+                body = await _small_body(receive)
+        except TimeoutError:
+            return await refuse(408, "The form took too long to arrive.")
+        if body is None:
+            return await refuse(413, "The form is too long.")
+        whole: list[Message] = [{"type": "http.request", "body": body, "more_body": False}]
+
+        async def replay() -> Message:
+            return whole.pop() if whole else await receive()
+
+        await self.api(scope, replay, send)
 
     # Form tokens: a random cookie, and its signature inside the form.
 
@@ -105,8 +150,6 @@ class Pages:
         return page
 
     def _form_error(self, request: Request, token: str) -> str | None:
-        if not origin_ok(request.scope, request.scope["portal.place"]):
-            return "This form was sent from another address. Try again from this page."
         cookie = request.cookies.get(FORM_COOKIE, "")
         if not cookie:
             return "Your browser did not send a cookie. Allow cookies for this site and try again."
@@ -118,7 +161,7 @@ class Pages:
 
     def _with_session(self, response: Response, place: Place, token: str) -> Response:
         response.set_cookie(
-            SESSION_COOKIE, token, httponly=True, samesite="lax",
+            session_cookie(place.address), token, httponly=True, samesite="lax",
             secure=self.config.scheme == "https",
             max_age=load_settings(self.db).session_max_days * 86400,
             domain=self._cookie_domain(place),
@@ -131,18 +174,18 @@ class Pages:
 
     def _next_url(self, place: Place, user: User, target: str) -> str:
         """Always an address of ours: the origin is built here, only the path is taken over."""
-        slug, _, path = target.partition("/")
+        label, _, path = target.partition("/")
         path = "/" + "".join(c for c in path if c.isprintable() and c not in "\\ ")
         if user.must_change_password:
             return f"{place.address.portal}/password?{urlencode({'next': target})}"
-        if slug:
-            app = apps.by_slug(self.db, slug)
+        if label:
+            app = self.resolver.app_at(label)
             origin = place.address.app(app) if app and can_open(user, app).allowed else None
             return f"{origin}{path}" if origin else f"{place.address.portal}/"
         return f"{place.address.portal}{path}"
 
     def _signed_in(self, request: Request) -> tuple[Session, User] | None:
-        return session_of(self.db, request.scope)
+        return session_of(self.db, request.scope, request.scope["portal.place"])
 
     def _routes(self) -> None:
         api = self.api
@@ -237,15 +280,15 @@ class Pages:
             client_ip = request.client.host if request.client else ""
             try:
                 async with self._checks:
-                    user = await asyncio.to_thread(
+                    checked = await asyncio.to_thread(
                         users.sign_in, db, username, password, client_ip
                     )
+                token = sessions.start(db, checked, client_ip)
             except users.SignInFailed as failed:
                 return again(str(failed), 429 if failed.wait else 401)
             if old := self._signed_in(request):
                 sessions.end(db, *old)
-            token = sessions.start(db, user, client_ip)
-            url = self._next_url(place, user, next)
+            url = self._next_url(place, checked.user, next)
             return self._with_session(RedirectResponse(url, 303), place, token)
 
         @api.get("/password")
@@ -287,25 +330,22 @@ class Pages:
             client_ip = request.client.host if request.client else ""
             try:
                 async with self._checks:
-                    await asyncio.to_thread(
+                    changed = await asyncio.to_thread(
                         users.change_own_password, db, user, current, password, client_ip
                     )
+                token = sessions.start(db, changed, client_ip)
             except users.SignInFailed as failed:
                 if failed.wait:
                     return again(str(failed), 429)
                 return again("The current password is wrong.", 403)
             except PortalError as error:
                 return again(str(error))
-            changed = users.get(db, user.id)
-            if changed is None:
-                return RedirectResponse("/login", 303)
-            token = sessions.start(db, changed, client_ip)
-            url = self._next_url(place, changed, next)
+            url = self._next_url(place, changed.user, next)
             return self._with_session(RedirectResponse(url, 303), place, token)
 
         @api.get("/logout")
         async def logout_page(request: Request) -> Response:
-            if self._signed_in(request) is None:
+            if not live_sessions(db, request.scope, request.scope["portal.place"]):
                 return RedirectResponse("/login", 303)
             return self._form(request, "logout.html")
 
@@ -318,11 +358,13 @@ class Pages:
             place: Place = request.scope["portal.place"]
             if error := self._form_error(request, form_token):
                 return self._form(request, "logout.html", 403, error=error)
-            if found := self._signed_in(request):
-                session, user = found
+            # With a planted cookie there are two. Signing out has to work then too, but
+            # only the person's own account may be signed out everywhere.
+            live = live_sessions(db, request.scope, place)
+            for session, user in live:
                 sessions.end(db, session, user)
-                if everywhere:
+                if everywhere and len(live) == 1:
                     sessions.end_all(db, user, user.id)
             response = RedirectResponse("/login", 303)
-            response.delete_cookie(SESSION_COOKIE, domain=self._cookie_domain(place))
+            response.raw_headers += expire_session(place.address, request.scope["path"])
             return response

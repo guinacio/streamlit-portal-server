@@ -86,6 +86,23 @@ def test_public_ports_come_from_the_pool(db: Database, admin: User) -> None:
     assert {a.name: a.public_port for a in apps.every(db)} == {"B": 9103, "C": 9200}
 
 
+def test_a_public_port_is_reused_as_late_as_possible(
+    db: Database, admin: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A browser keeps what the old app stored under its address."""
+    settings.set_own_ports(db, set(), [9101, 9102, 9103])
+    clock = [1000.0]
+    monkeypatch.setattr(settings.time, "time", lambda: clock[0])
+
+    def next_port(target: int) -> int | None:
+        clock[0] += 1
+        app = apps.create(db, admin, name="A", target_port=target)
+        apps.delete(db, admin, app.id)
+        return app.public_port
+
+    assert [next_port(2001 + n) for n in range(5)] == [9101, 9102, 9103, 9101, 9102]
+
+
 def test_slugs(db: Database, admin: User) -> None:
     names = ["Previsão de Vendas", "Previsao de vendas", "Login", "日本"]
     made = [apps.create(db, admin, name=n, target_port=2001 + i).slug

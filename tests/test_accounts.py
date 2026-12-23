@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 import pytest
+from servers import checked
 
 from streamlit_portal.core import activity, passwords, sessions, settings, throttle, users
 from streamlit_portal.core.db import MIGRATIONS, Database
@@ -29,7 +30,7 @@ def test_good_passwords_pass(password: str) -> None:
 
 
 def test_passwords_and_tokens_are_not_stored(db: Database, admin: User, tmp_path: Path) -> None:
-    token = sessions.start(db, admin, "10.0.0.1")
+    token = sessions.start(db, checked(db, admin), "10.0.0.1")
     db.connection().execute("PRAGMA wal_checkpoint(TRUNCATE)")
     stored = (tmp_path / "portal.db").read_bytes()
     assert PASSWORD.encode() not in stored
@@ -46,63 +47,105 @@ def test_sessions_expire_when_idle_and_at_the_end(
     db: Database, admin: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings.save(db, admin, settings.Settings(session_idle_hours=2, session_max_days=1))
-    token = sessions.start(db, admin, "10.0.0.1")
-    found = sessions.resolve(db, token)
+    token = sessions.start(db, checked(db, admin), "10.0.0.1")
+    found = sessions.resolve(db, token, "10.0.0.1")
     assert found is not None and found[1] == admin
     start = time.time()
 
     monkeypatch.setattr(time, "time", lambda: start + 2 * 3600 + 5)
-    assert sessions.resolve(db, token) is None
+    assert sessions.resolve(db, token, "10.0.0.1") is None
 
     for hour in range(1, 24):
         monkeypatch.setattr(time, "time", lambda hour=hour: start + hour * 3600)
         sessions.touch(db, found[0])
-        assert sessions.resolve(db, token) is not None
+        assert sessions.resolve(db, token, "10.0.0.1") is not None
     monkeypatch.setattr(time, "time", lambda: start + 24 * 3600 + 5)
     sessions.touch(db, found[0])
-    assert sessions.resolve(db, token) is None
+    assert sessions.resolve(db, token, "10.0.0.1") is None
 
 
 def test_every_way_to_lose_a_session(db: Database, admin: User) -> None:
     user, _first = users.create(db, admin, username="ana")
 
     def signed_in() -> str:
-        return sessions.start(db, user, "10.0.0.1")
+        return sessions.start(db, checked(db, user), "10.0.0.1")
 
     token = signed_in()
     users.reset_password(db, admin, user.id)
-    assert sessions.resolve(db, token) is None
+    assert sessions.resolve(db, token, "10.0.0.1") is None
 
     token = signed_in()
     users.update(db, admin, user.id, full_name="", email="", role="member", active=False,
                  group_ids=[])
-    assert sessions.resolve(db, token) is None
+    assert sessions.resolve(db, token, "10.0.0.1") is None
 
     users.update(db, admin, user.id, full_name="", email="", role="member", active=True,
                  group_ids=[])
     one, two = signed_in(), signed_in()
-    kept = sessions.resolve(db, one)
+    kept = sessions.resolve(db, one, "10.0.0.1")
     assert kept is not None
     assert sessions.end_all(db, user, user.id, keep=kept[0].id) == 1
-    assert sessions.resolve(db, one) and sessions.resolve(db, two) is None
+    assert sessions.resolve(db, one, "10.0.0.1") and sessions.resolve(db, two, "10.0.0.1") is None
     with pytest.raises(NotAllowed):
         sessions.end_all(db, user, admin.id)
     users.delete(db, admin, user.id)
-    assert sessions.resolve(db, one) is None
+    assert sessions.resolve(db, one, "10.0.0.1") is None
 
 
 def test_changing_the_password(db: Database, admin: User) -> None:
     user, first = users.create(db, admin, username="ana")
     assert user.must_change_password
-    token = sessions.start(db, user, "10.0.0.1")
+    token = sessions.start(db, checked(db, user), "10.0.0.1")
     with pytest.raises(users.SignInFailed):
         users.change_own_password(db, user, "wrong", PASSWORD, "10.0.0.1")
     with pytest.raises(Invalid):
         users.change_own_password(db, user, first, first, "10.0.0.1")
     users.change_own_password(db, user, first, PASSWORD, "10.0.0.1")
-    assert sessions.resolve(db, token) is None
-    changed = users.sign_in(db, "ANA", PASSWORD, "10.0.0.1")
+    assert sessions.resolve(db, token, "10.0.0.1") is None
+    changed = users.sign_in(db, "ANA", PASSWORD, "10.0.0.1").user
     assert not changed.must_change_password
+
+
+def test_a_session_only_works_from_its_own_address(db: Database, admin: User) -> None:
+    token = sessions.start(db, checked(db, admin), "10.0.0.1")
+    assert sessions.resolve(db, token, "10.0.0.1") is not None
+    assert sessions.resolve(db, token, "10.0.0.2") is None
+
+
+def test_a_sign_in_does_not_outlive_the_password(db: Database, admin: User) -> None:
+    """The password was right when it was checked, and changed before the session began."""
+    early = users.sign_in(db, "root-admin", PASSWORD, "10.0.0.9")
+    changed = users.change_own_password(db, admin, PASSWORD, "copper lantern moss 77", "10.0.0.1")
+    with pytest.raises(users.SignInFailed):
+        sessions.start(db, early, "10.0.0.9")
+    assert sessions.start(db, changed, "10.0.0.1")
+    assert PASSWORD not in repr(early) and early.password_hash not in repr(early)
+
+
+def test_a_sign_in_does_not_outlive_the_account(db: Database, admin: User) -> None:
+    user, first = users.create(db, admin, username="ana")
+    early = users.sign_in(db, "ana", first, "10.0.0.9")
+    users.update(db, admin, user.id, full_name="", email="", role="member", active=False,
+                 group_ids=[])
+    with pytest.raises(users.SignInFailed):
+        sessions.start(db, early, "10.0.0.9")
+
+
+def test_a_reset_during_a_password_change_wins(
+    db: Database, admin: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user, first = users.create(db, admin, username="ana")
+    real, resets = passwords.hash_password, []
+
+    def hash_password(password: str) -> str:
+        if password == PASSWORD and not resets:
+            resets.append(users.reset_password(db, admin, user.id))
+        return real(password)
+
+    monkeypatch.setattr(passwords, "hash_password", hash_password)
+    with pytest.raises(users.SignInFailed):
+        users.change_own_password(db, user, first, PASSWORD, "10.0.0.1")
+    assert users.sign_in(db, "ana", resets[0], "10.0.0.1").user.must_change_password
 
 
 def test_delays_grow_and_are_capped(db: Database) -> None:
@@ -131,11 +174,11 @@ def test_guessing_is_slowed_and_survives_a_restart(db: Database, admin: User) ->
 
 
 def test_a_stranger_cannot_lock_out_a_known_address(db: Database, admin: User) -> None:
-    sessions.start(db, admin, "10.0.0.1")
+    sessions.start(db, checked(db, admin), "10.0.0.1")
     for _ in range(5):
         with pytest.raises(users.SignInFailed):
             users.sign_in(db, "root-admin", "wrong wrong wrong", "10.0.0.9")
-    assert users.sign_in(db, "root-admin", PASSWORD, "10.0.0.1").id == admin.id
+    assert users.sign_in(db, "root-admin", PASSWORD, "10.0.0.1").user.id == admin.id
 
 
 def test_an_address_is_slowed_across_accounts(db: Database, admin: User) -> None:

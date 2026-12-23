@@ -126,6 +126,8 @@ class Recorder:
                 (b"set-cookie", b"app99_sid=planted; Path=/"),
                 (b"clear-site-data", b'"cookies"'),
             ]
+        elif path == "/many-cookies":
+            headers += [(b"set-cookie", b"n%d=1; Path=/" % n) for n in range(200)]
         elif path == "/redirect":
             status = 302
             headers.append((b"location", b"http://localhost:%d/there?a=1" % self.port))
@@ -141,6 +143,11 @@ class Recorder:
 
     async def _websocket(self, scope: Any, receive: Any, send: Any) -> None:
         await receive()
+        if scope["path"] == "/moved":
+            await send({"type": "websocket.http.response.start", "status": 302,
+                        "headers": [(b"location", b"/ws")]})
+            await send({"type": "websocket.http.response.body", "body": b""})
+            return
         if scope["path"] == "/refuse":
             await send({"type": "websocket.close"})
             return
@@ -245,7 +252,7 @@ class RunningGate:
         return apps.update(self.db, self.admin(), app.id, **(values | changes))
 
     def token(self, user: User) -> str:
-        return sessions.start(self.db, user, "127.0.0.1")
+        return sessions.start(self.db, checked(self.db, user), "127.0.0.1")
 
     # Requests
 
@@ -259,6 +266,14 @@ class RunningGate:
     def client(self, token: str | None = None, **options: Any) -> httpx.Client:
         headers = {"cookie": f"portal_session={token}"} if token else {}
         return httpx.Client(headers=headers, trust_env=False, timeout=15, **options)
+
+
+def checked(db: Database, user: User) -> users.Checked:
+    """As if this user had just typed the right password."""
+    row = db.connection().execute(
+        "SELECT password_hash FROM users WHERE id = ?", (user.id,)
+    ).fetchone()
+    return users.Checked(user, row["password_hash"])
 
 
 def is_open(port: int, host: str = "127.0.0.1") -> bool:
