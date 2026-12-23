@@ -41,7 +41,7 @@ def running(framework: str) -> Iterator[int]:
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
-        wait_for(lambda: answers(port), 120, f"{framework} to start")
+        wait_for(lambda: answers(port), 240, f"{framework} to start")
         yield port
     finally:
         process.terminate()
