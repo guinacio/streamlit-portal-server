@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Set up{% endblock %}
+{% block body %}
+<h1>Set up the portal</h1>
+<p>Create the first administrator. Until then the portal only answers on this computer.</p>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<form method="post" action="/setup">
+<input type="hidden" name="form_token" value="{{ form_token }}">
+<label>Setup code<small>Printed in the terminal where the portal runs</small><input name="code" value="{{ code }}" autocomplete="off" autocapitalize="characters" spellcheck="false" required autofocus></label>
+<label>Your name<input name="full_name" value="{{ full_name }}" autocomplete="name"></label>
+<label>Username<input name="username" value="{{ username }}" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+<label>Password<small>At least {{ min_length }} characters</small><input name="password" type="password" autocomplete="new-password" required minlength="{{ min_length }}"></label>
+<label>Password again<input name="repeat" type="password" autocomplete="new-password" required></label>
+<button>Create administrator</button>
+</form>
+{% endblock %}
