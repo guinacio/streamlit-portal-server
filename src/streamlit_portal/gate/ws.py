@@ -6,6 +6,7 @@ import asyncio
 from contextlib import suppress
 from typing import Any
 
+from starlette.types import Receive, Send
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 from websockets.typing import Origin, Subprotocol
@@ -13,7 +14,6 @@ from websockets.typing import Origin, Subprotocol
 from . import loopback
 from .connections import Connection
 from .headers import Upstream, Visit, request_headers
-from .http import Receive, Send
 from .loopback import Unreachable
 from .resolve import Scope
 

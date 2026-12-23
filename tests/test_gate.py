@@ -487,7 +487,7 @@ def test_the_page_escapes_what_was_typed(gate: RunningGate) -> None:
 
 
 def test_first_password_change(gate: RunningGate, app: App) -> None:
-    user, once = users.create(gate.db, gate.admin(), username="new")
+    _user, once = users.create(gate.db, gate.admin(), username="new")
     with gate.client() as client:
         answer = sign_in(gate, client, "sales/", username="new", password=once)
         assert "/password" in answer.headers["location"]

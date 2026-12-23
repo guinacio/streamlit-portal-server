@@ -13,6 +13,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import fields
+from typing import Any
 
 from .config import PREFIX, Config
 from .core import activity, apps, settings, users
@@ -116,7 +117,14 @@ def _bind_pool(host: str, ports: list[int], say: Say) -> list[socket.socket]:
     return sockets
 
 
+def _quiet_resets(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+    """Browsers drop connections all the time. On Windows asyncio reports each one."""
+    if not isinstance(context.get("exception"), ConnectionResetError):
+        loop.default_exception_handler(context)
+
+
 async def run(config: Config, say: Say) -> None:
+    asyncio.get_running_loop().set_exception_handler(_quiet_resets)
     db = Database(config.database)
     db.migrate()
     config.images.mkdir(exist_ok=True)

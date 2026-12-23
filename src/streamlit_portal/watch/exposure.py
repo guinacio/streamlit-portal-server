@@ -31,7 +31,7 @@ def _connections() -> list[tuple[str, int, int | None]]:
         return [
             (c.laddr.ip, c.laddr.port, c.pid)
             for c in psutil.net_connections(kind="tcp")
-            if c.status == psutil.CONN_LISTEN
+            if c.status == psutil.CONN_LISTEN and c.laddr
         ]
     except psutil.AccessDenied:
         # macOS shows other processes only to root. Our own user's are enough here.
@@ -41,7 +41,7 @@ def _connections() -> list[tuple[str, int, int | None]]:
                 found += [
                     (c.laddr.ip, c.laddr.port, process.pid)
                     for c in process.net_connections(kind="tcp")
-                    if c.status == psutil.CONN_LISTEN
+                    if c.status == psutil.CONN_LISTEN and c.laddr
                 ]
             except psutil.Error:
                 continue

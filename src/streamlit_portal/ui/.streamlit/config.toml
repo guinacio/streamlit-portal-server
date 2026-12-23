@@ -1,0 +1,20 @@
+[theme]
+base = "light"
+primaryColor = "#1d4fd7"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f3f6fa"
+textColor = "#17233a"
+linkColor = "#1d4fd7"
+borderColor = "#d5deea"
+font = "Selawik, 'Segoe UI', sans-serif"
+headingFont = "Selawik, 'Segoe UI', sans-serif"
+codeFont = "Consolas, 'SF Mono', monospace"
+baseRadius = "8px"
+baseFontSize = 15
+showWidgetBorder = true
+showSidebarBorder = false
+
+[theme.sidebar]
+backgroundColor = "#eaf0f7"
+secondaryBackgroundColor = "#ffffff"
+borderColor = "#d0dae7"

@@ -13,16 +13,18 @@ from collections.abc import Iterator
 from typing import Any
 
 import uvicorn
+from starlette.types import Receive, Send
 
 from ..config import Config
 from ..core import activity, apps, sessions, users
+from ..core.access import can_open
 from ..core.db import Database
 from ..core.identity import HEADER, Identity, sign
 from ..core.types import App, Session, User
 from . import guard, ws
 from .connections import Connections
 from .headers import RawHeaders, Upstream, Visit
-from .http import HttpForwarder, Receive, Send
+from .http import HttpForwarder
 from .loopback import Unreachable
 from .pages import PATHS, Pages, login_url, notice
 from .resolve import Place, Resolver, Scope, header
@@ -140,7 +142,7 @@ class Gate:
         """/app/<slug> stays the same when an app moves to another port."""
         app = apps.by_slug(self.db, scope["path"].removeprefix("/app/").strip("/"))
         url = place.address.app(app) if app else None
-        if app is None or url is None or not guard.can_open(user, app).allowed:
+        if app is None or url is None or not can_open(user, app).allowed:
             page = notice(place, 404, "No app here", "No app you can open has this name.",
                           ("See your apps", "/"))
             return await page(scope, receive, send)

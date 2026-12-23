@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import socket
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, MutableMapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -16,8 +16,7 @@ from ..core.addresses import Address, split_host
 from ..core.db import Database
 from ..core.types import App
 
-type Scope = dict[str, Any]
-type RawHeaders = list[tuple[bytes, bytes]]
+type Scope = MutableMapping[str, Any]
 
 
 @dataclass(frozen=True, slots=True)

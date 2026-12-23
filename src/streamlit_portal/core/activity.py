@@ -78,3 +78,29 @@ def listing(
 def prune(db: Database, days: int) -> None:
     with db.write() as conn:
         conn.execute("DELETE FROM activity WHERE at < ?", (time.time() - days * 86400,))
+
+
+_SENTENCES = {
+    "sign_in": "{who} signed in",
+    "sign_out": "{who} signed out",
+    "sign_in_failed": "Failed sign-in for {detail}",
+    "app_opened": "{who} opened {detail}",
+    "app_added": "{who} added {detail}",
+    "app_changed": "{who} changed {detail}",
+    "app_removed": "{who} removed {detail}",
+    "user_added": "{who} added the user {detail}",
+    "user_changed": "{who} changed the user {detail}",
+    "user_removed": "{who} removed the user {detail}",
+    "group_added": "{who} added the group {detail}",
+    "group_changed": "{who} changed the group {detail}",
+    "group_removed": "{who} removed the group {detail}",
+    "password_reset": "{who} reset the password of {detail}",
+    "password_changed": "{who} changed their password",
+    "settings_changed": "{who} changed the settings",
+    "setup": "{who} set up the portal",
+    "sessions_ended": "{who} ended sessions: {detail}",
+}
+
+
+def sentence(event: ActivityEvent, who: str) -> str:
+    return _SENTENCES[event.kind].format(who=who or "The command line", detail=event.detail)

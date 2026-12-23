@@ -23,7 +23,7 @@ def _json(port: int, path: str) -> object:
     if status != 200 or "json" not in kind:
         return None
     try:
-        return json.loads(body)  # type: ignore[no-any-return]
+        return json.loads(body)
     except ValueError:
         return None
 

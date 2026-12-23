@@ -64,7 +64,7 @@ def test_sessions_expire_when_idle_and_at_the_end(
 
 
 def test_every_way_to_lose_a_session(db: Database, admin: User) -> None:
-    user, first = users.create(db, admin, username="ana")
+    user, _first = users.create(db, admin, username="ana")
 
     def signed_in() -> str:
         return sessions.start(db, user, "10.0.0.1")

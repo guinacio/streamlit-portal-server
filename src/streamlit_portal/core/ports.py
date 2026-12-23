@@ -72,7 +72,8 @@ def get(port: int, path: str, *, timeout: float = 3, limit: int = 65536) -> tupl
     for host in LOOPBACK:
         conn = http.client.HTTPConnection(host, port, timeout=timeout)
         try:
-            conn.request("GET", path, headers={"Accept": "text/html,*/*", "User-Agent": CHECK_AGENT})
+            headers = {"Accept": "text/html,*/*", "User-Agent": CHECK_AGENT}
+            conn.request("GET", path, headers=headers)
             response = conn.getresponse()
             kind = response.headers.get("Content-Type", "").lower()
             return response.status, kind, response.read(limit)

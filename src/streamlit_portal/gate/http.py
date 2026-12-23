@@ -3,19 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import httpx
+from starlette.types import Receive, Send
 
 from . import loopback
 from .connections import Connection
 from .headers import RawHeaders, Upstream, Visit, request_headers, response_headers
 from .loopback import Unreachable
 from .resolve import Scope
-
-type Receive = Callable[[], Awaitable[dict[str, Any]]]
-type Send = Callable[[dict[str, Any]], Awaitable[None]]
 
 
 class _Incoming:
