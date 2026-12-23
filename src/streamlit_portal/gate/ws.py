@@ -10,10 +10,11 @@ from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 from websockets.typing import Origin, Subprotocol
 
-from ..core.ports import LOOPBACK
+from . import loopback
 from .connections import Connection
 from .headers import Upstream, Visit, request_headers
-from .http import Receive, Send, Unreachable
+from .http import Receive, Send
+from .loopback import Unreachable
 from .resolve import Scope
 
 # Streamlit sends whole uploads and data frames as single messages of up to 200 MB.
@@ -55,33 +56,32 @@ async def _connect(
     path = (scope["raw_path"] or b"/").decode("latin-1")
     if scope["query_string"]:
         path += "?" + scope["query_string"].decode("latin-1")
-    error: Exception | None = None
-    for address in LOOPBACK:
-        try:
-            return await connect(
-                f"ws://{host}{path}",
-                host=address,
-                port=upstream.port,
-                origin=Origin(origin) if origin else None,
-                subprotocols=[Subprotocol(p) for p in scope["subprotocols"]] or None,
-                additional_headers=[
-                    (k.decode("latin-1"), v.decode("latin-1"))
-                    for k, v in headers
-                    if k.decode("latin-1") not in _HANDSHAKE
-                ],
-                user_agent_header=None,
-                compression=None,
-                proxy=None,
-                max_size=MAX_MESSAGE,
-                open_timeout=10,
-                close_timeout=2,
-                ping_interval=None,
-            )
-        except InvalidStatus:
-            raise
-        except (OSError, TimeoutError, InvalidHandshake) as failed:
-            error = failed
-    raise Unreachable from error
+    address = await loopback.find(upstream.port)
+    try:
+        return await connect(
+            f"ws://{host}{path}",
+            host=address,
+            port=upstream.port,
+            origin=Origin(origin) if origin else None,
+            subprotocols=[Subprotocol(p) for p in scope["subprotocols"]] or None,
+            additional_headers=[
+                (k.decode("latin-1"), v.decode("latin-1"))
+                for k, v in headers
+                if k.decode("latin-1") not in _HANDSHAKE
+            ],
+            user_agent_header=None,
+            compression=None,
+            proxy=None,
+            max_size=MAX_MESSAGE,
+            open_timeout=10,
+            close_timeout=2,
+            ping_interval=None,
+        )
+    except InvalidStatus:
+        raise
+    except (OSError, TimeoutError, InvalidHandshake) as failed:
+        loopback.forget(upstream.port)
+        raise Unreachable from failed
 
 
 async def forward(

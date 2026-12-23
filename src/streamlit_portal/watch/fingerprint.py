@@ -13,9 +13,23 @@ from ..core.types import Framework
 
 def _get(port: int, path: str) -> tuple[int, str, bytes]:
     try:
-        return ports.get(port, path)
+        return ports.get(port, path, limit=2_000_000)
     except (OSError, http.client.HTTPException):
         return 0, "", b""
+
+
+def _json(port: int, path: str) -> object:
+    status, kind, body = _get(port, path)
+    if status != 200 or "json" not in kind:
+        return None
+    try:
+        return json.loads(body)  # type: ignore[no-any-return]
+    except ValueError:
+        return None
+
+
+def _clean(title: str) -> str:
+    return "".join(c for c in " ".join(title.split()) if c.isprintable())[:60]
 
 
 def identify(port: int) -> tuple[Framework, str] | None:
@@ -25,23 +39,19 @@ def identify(port: int) -> tuple[Framework, str] | None:
     except (OSError, http.client.HTTPException):
         return None
     found = re.search(rb"<title[^>]*>(.*?)</title>", page, re.IGNORECASE | re.DOTALL)
-    title = " ".join(html.unescape(found[1].decode("utf-8", "replace")).split()) if found else ""
-    title = "".join(c for c in title if c.isprintable())[:60]
+    title = _clean(html.unescape(found[1].decode("utf-8", "replace"))) if found else ""
 
     code, _, body = _get(port, "/_stcore/health")
     if code == 200 and body.strip() == b"ok":
         return "streamlit", "" if title == "Streamlit" else title
-    code, content, body = _get(port, "/config")
-    if code == 200 and "json" in content and b'"components"' in body and b'"version"' in body:
-        return "gradio", "" if title == "Gradio" else title
-    code, content, body = _get(port, "/health")
-    if code == 200 and "json" in content:
-        try:
-            healthy = json.loads(body) == {"status": "healthy"}
-        except ValueError:
-            healthy = False
-        if healthy and (b"marimo" in page.lower() or 300 <= status < 400):
-            return "marimo", "" if title == "marimo" else title
+    config = _json(port, "/config")
+    if isinstance(config, dict) and "components" in config and "version" in config:
+        name = config.get("title")
+        return "gradio", _clean(name) if isinstance(name, str) and name != "Gradio" else ""
+    if _json(port, "/health") == {"status": "healthy"} and (
+        b"marimo" in page.lower() or 300 <= status < 400
+    ):
+        return "marimo", "" if title == "marimo" else title
     if "text/html" in kind or 300 <= status < 400:
         return "web", title
     return None

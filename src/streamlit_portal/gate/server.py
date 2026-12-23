@@ -22,7 +22,8 @@ from ..core.types import App, Session, User
 from . import guard, ws
 from .connections import Connections
 from .headers import RawHeaders, Upstream, Visit
-from .http import HttpForwarder, Receive, Send, Unreachable
+from .http import HttpForwarder, Receive, Send
+from .loopback import Unreachable
 from .pages import PATHS, Pages, login_url, notice
 from .resolve import Place, Resolver, Scope, header
 

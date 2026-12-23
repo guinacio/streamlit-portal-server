@@ -13,6 +13,7 @@ import socket
 from .errors import Invalid
 
 LOOPBACK = ("127.0.0.1", "::1")
+CHECK_AGENT = "streamlit-portal-check"  # so an app's own log can tell checks from people
 
 # Well-known services that would do harm, or nothing useful, behind a web login.
 REFUSED: dict[int, str] = {
@@ -71,7 +72,7 @@ def get(port: int, path: str, *, timeout: float = 3, limit: int = 65536) -> tupl
     for host in LOOPBACK:
         conn = http.client.HTTPConnection(host, port, timeout=timeout)
         try:
-            conn.request("GET", path, headers={"Accept": "text/html,*/*"})
+            conn.request("GET", path, headers={"Accept": "text/html,*/*", "User-Agent": CHECK_AGENT})
             response = conn.getresponse()
             kind = response.headers.get("Content-Type", "").lower()
             return response.status, kind, response.read(limit)

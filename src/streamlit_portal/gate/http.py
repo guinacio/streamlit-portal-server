@@ -8,17 +8,14 @@ from typing import Any
 
 import httpx
 
-from ..core.ports import LOOPBACK
+from . import loopback
 from .connections import Connection
 from .headers import RawHeaders, Upstream, Visit, request_headers, response_headers
+from .loopback import Unreachable
 from .resolve import Scope
 
 type Receive = Callable[[], Awaitable[dict[str, Any]]]
 type Send = Callable[[dict[str, Any]], Awaitable[None]]
-
-
-class Unreachable(Exception):
-    """The app did not accept the connection, or broke off before answering."""
 
 
 class _Incoming:
@@ -69,10 +66,12 @@ class HttpForwarder:
         target: bytes = scope["raw_path"] or b"/"
         if scope["query_string"]:
             target += b"?" + scope["query_string"]
-        # Loopback only. A refused connection has not used the body, so trying the
-        # next address is safe. So is asking again when a kept connection had closed.
+        # A refused connection has not used the body yet, so trying again is safe. So is
+        # repeating a read when a kept connection had closed in the meantime.
+        repeatable = not incoming.has_body and scope["method"] in ("GET", "HEAD")
         error: Exception | None = None
-        for host in (*LOOPBACK, LOOPBACK[0]):
+        for _ in range(2):
+            host = await loopback.find(port)
             request = httpx.Request(
                 scope["method"],
                 httpx.URL(scheme="http", host=host, port=port),
@@ -83,14 +82,12 @@ class HttpForwarder:
             try:
                 return await self._client.send(request, stream=True)
             except (httpx.ConnectError, httpx.ConnectTimeout) as failed:
+                loopback.forget(port)
                 error = failed
-            except httpx.RemoteProtocolError as failed:
-                error = failed
-                if incoming.has_body or scope["method"] not in ("GET", "HEAD"):
-                    break
             except httpx.TransportError as failed:
                 error = failed
-                break
+                if not repeatable:
+                    break
         raise Unreachable from error
 
     async def forward(

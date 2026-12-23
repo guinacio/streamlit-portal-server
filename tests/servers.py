@@ -19,6 +19,7 @@ import uvicorn
 from streamlit_portal.config import Config
 from streamlit_portal.core import apps, sessions, settings, users
 from streamlit_portal.core.db import Database
+from streamlit_portal.core.ports import CHECK_AGENT
 from streamlit_portal.core.types import App, User
 from streamlit_portal.gate.server import Gate, GateServer, bind
 
@@ -64,6 +65,7 @@ class Recorder:
 
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []
+        self.checks: list[dict[str, Any]] = []
         self.closed: list[int] = []
         self.port = 0
 
@@ -77,7 +79,8 @@ class Recorder:
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] == "lifespan":
             return
-        self.requests.append({
+        is_check = (b"user-agent", CHECK_AGENT.encode()) in scope["headers"]
+        (self.checks if is_check else self.requests).append({
             "type": scope["type"],
             "method": scope.get("method"),
             "path": scope["raw_path"].decode(),
