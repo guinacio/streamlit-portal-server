@@ -1,15 +1,69 @@
 [project]
-name = "streamlit-server"
-version = "0.1.0"
-description = "Add your description here"
+name = "streamlit-portal"
+version = "2.0.0"
+description = "A Streamlit portal that puts a login in front of any local web app."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
+authors = [{ name = "Guilherme Inácio" }]
 dependencies = [
-    "bcrypt>=4.3.0",
-    "fastapi>=0.115.14",
+    "argon2-cffi>=25.1",
+    "fastapi>=0.163",
     "httpx>=0.28.1",
-    "plotly>=6.2.0",
-    "streamlit>=1.45.1",
-    "uvicorn>=0.35.0",
-    "websockets>=15.0.1",
+    "jinja2>=3.1",
+    "pillow>=12.2",
+    "psutil>=7.2",
+    "python-multipart>=0.0.20",
+    "streamlit>=1.69,<2",
+    "uvicorn>=0.55",
+    "websockets>=17.0",
 ]
+
+[project.scripts]
+streamlit-portal = "streamlit_portal.cli:main"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.19",
+    "playwright>=1.66",
+    "pytest>=9.1",
+    "ruff>=0.17",
+]
+# The other two frameworks the end to end tests run through the gate.
+frameworks = [
+    "gradio>=6",
+    "marimo>=0.18",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/streamlit_portal"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "e2e: starts the real portal, real apps and a real browser",
+    "frameworks: needs the optional frameworks dependency group",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "S"]
+ignore = ["S603", "S607"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S104", "S105", "S106", "S310", "S311"]
+"examples/*" = ["S311"]
+
+[tool.mypy]
+packages = ["streamlit_portal"]
+strict = true
+mypy_path = "src"

@@ -1,22 +1,20 @@
-# Python-generated files
 __pycache__/
 *.py[oc]
 build/
 dist/
-wheels/
 *.egg-info
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
-# Virtual environments
-.venv
+# Portal data never belongs in the repository
+portal-data/
+*.db
+*.db-wal
+*.db-shm
 
-# Streamlit Portal specific files
-portal.db
-app_images/
-
-# OS specific
 .DS_Store
 Thumbs.db
-
-# IDE
 .vscode/
 .idea/
