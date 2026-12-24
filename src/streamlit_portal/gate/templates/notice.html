@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}{{ heading }}{% endblock %}
+{% block body %}
+<h1>{{ heading }}</h1>
+<p>{{ message }}</p>
+{% if action %}<div class="actions"><a class="button" href="{{ action[1] }}">{{ action[0] }}</a></div>{% endif %}
+{% endblock %}

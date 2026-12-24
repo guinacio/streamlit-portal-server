@@ -1,561 +1,139 @@
-# Streamlit Portal Server
+# Streamlit Portal
 
-A comprehensive, production-ready server solution that transforms your Streamlit deployment into a powerful portal with advanced authentication, full user management, automated app discovery, and modern UI design. Perfect for enterprise environments running multiple Streamlit applications.
+A Streamlit portal that puts a login in front of any local web app: Streamlit, Gradio, Marimo or anything else on a port.
 
-## Key Features
+![The launcher with eight app cards](docs/screenshots/apps.png)
 
-### Advanced Authentication & Security
-- **Secure user login/logout** with bcrypt password hashing
-- **Role-based access control** (Admin/User roles)
-- **Portal session management** with secure cookies and automatic restoration
-- **Access token system** with session binding to prevent URL sharing
-- **Group-based permissions** for granular access control
-- **App ID security validation** to prevent unauthorized app access
-- **Protected user accounts** (prevent deletion of admin/current user)
+You run one command. The portal finds the web apps on your machine, and you choose who may open each one. The apps need no changes.
 
-### Complete User Management
-- **Full CRUD operations** - Create, Read, Update, Delete users
-- **Smart user editing** with form pre-population
-- **Flexible user information** (username, full name, email, role)
-- **Group membership management** with comma-separated input
-- **User activity tracking** with last login timestamps
-- **Safety protections** against accidental admin deletion
-- **Password management** with optional password updates
+- Users, groups and a page that shows each person only their apps.
+- HTTP and WebSocket traffic goes through the portal. Access is checked on every request and connection.
+- A warning when an app can be reached around the login, with the exact command that fixes it.
+- Health for every app, with the last 24 hours.
+- An activity log of sign-ins, failed sign-ins, app opens and admin changes.
 
-### Advanced Application Management
-- **Auto-discovery** of running Streamlit applications
-- **Full app lifecycle** - Create, edit, delete, monitor
-- **Rich app metadata** (name, description, category, custom images)
-- **App ID security integration** - Each app gets unique ID for security validation
-- **Port scanning** for unregistered applications (8502-8600 range)
-- **Real-time status monitoring** with caching for performance
-- **Category-based organization** with filtering
-- **Image upload support** with automatic resizing and optimization
+It is made for one person or a small team with several apps on one machine. It needs Python and nothing else: no Docker, no domain, no separate proxy.
 
-### Smart App Discovery
-- **Automated port scanning** with multithreaded performance
-- **HTTP verification** to confirm Streamlit applications
-- **Cache management** (1-minute TTL) for optimal performance  
-- **Exclusion of registered ports** to show only new discoveries
-- **Direct launch buttons** for unregistered apps
-- **Scan statistics** and status reporting
+## Start
 
-### Modern UI/UX Design
-- **Professional mature theme** with clean, enterprise-grade design
-- **Custom Streamlit theming** via `.streamlit/config.toml`
-- **Status indicators** (🟢 Running, 🔴 Offline, 🟢 Active, 🔴 Inactive)
+You need Python 3.12 or newer and [uv](https://docs.astral.sh/uv/).
 
-### Granular Permission System
-- **Group-based access control** with flexible group assignment
-- **Per-application permissions** configuration
-- **🌐 Public Access** - Apps accessible to all users without group restrictions
-- **Admin oversight capabilities** with full system access
-- **Automatic permission inheritance** for new users
-- **Visual permission management** interface
-
-### Performance Optimizations
-- **Intelligent caching** with `@st.cache_data` decorators
-- **Optimized port checking** (30-second TTL for status, 60-second TTL for scans)
-- **Multithreaded port scanning** (max 50 workers) with timeout handling
-- **Selective port monitoring** (only check accessible apps per user)
-- **Lazy loading** for large datasets and images
-
-## Quick Start
-
-### Prerequisites
-- **Python 3.8+**
-- **Required packages** (automatically installed via requirements.txt)
-- **Network Access**: For multi-user access, the server must be on the same network as the users
-
-### Installation
-
-**Recommended: Using UV (Fast & Modern)**
-
-1. **Install UV** (if not already installed):
-   ```bash
-   # On Windows
-   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-   
-   # On macOS/Linux
-   curl -LsSf https://astral.sh/uv/install.sh | sh
-   ```
-
-2. **Clone the repository**:
-   ```bash
-   git clone https://github.com/guinacio/streamlit-portal-server.git
-   cd streamlit-portal-server
-   ```
-
-3. **Install dependencies with UV**:
-   ```bash
-   uv sync
-   ```
-
-4. **Run the portal**:
-   ```bash
-   uv run streamlit run app.py
-   ```
-
-5. **Access the portal**:
-   - **Local access**: `http://localhost:8501`
-   - **Network access**: `http://[SERVER-IP]:8501` (replace [SERVER-IP] with your server's IP address)
-
-**Alternative: Using pip**
-
-If you prefer using pip or don't want to install UV:
-
-```bash
-# After cloning the repository
-pip install -r requirements.txt
-streamlit run app.py
+```
+git clone https://github.com/guinacio/streamlit-portal-server
+cd streamlit-portal-server
+uv run streamlit-portal
 ```
 
-> **💡 Why UV?** UV is significantly faster than pip, has better dependency resolution, and provides more reliable virtual environment management. It's the modern choice for Python package management.
+1. The terminal prints an address and a setup code. Open the address on the same computer.
+2. Enter the code and create the first administrator. There is no default account.
+3. The portal then opens on the network at port 8500. Your system may ask whether to allow this.
+4. Under **Manage apps**, add the apps it found, and choose who may open them.
 
-### Default Admin Credentials
-- **Username**: `admin`
-- **Password**: `admin123`
+People open the portal at `http://<your address>:8500`. The terminal shows the address.
 
-⚠️ **Security Notice**: Change the default admin password immediately after first login!
+## Close the way around the login
 
-![Login Screen](images/login-screen.png)
+A login only helps if it is the only way in. Start your apps so that they listen on this machine only:
 
-## Comprehensive Usage Guide
+| App | How |
+|---|---|
+| Streamlit | `streamlit run app.py --server.address 127.0.0.1` |
+| Gradio | `demo.launch(server_name="127.0.0.1")` |
+| Marimo | `marimo run notebook.py --host 127.0.0.1 --no-token` |
 
-### For Administrators
+If an app listens on the whole network, the portal marks it and shows the fix. It cannot close another program's port for you.
 
-#### 1. **Advanced Application Management**
-Navigate to **Admin Panel → Manage Apps**
+![Manage apps, with health rows and a warning about an exposed app](docs/screenshots/manage.png)
 
-![App Management](images/app-management.png)
+## How it works
 
-**Adding/Editing Applications:**
-- Select "Create New App" or choose existing app from dropdown
-- Configure port number, name, description, and category
-- Upload custom images (PNG, JPG, JPEG) with automatic optimization
-- Form pre-populates when editing existing apps
-- Save changes with real-time validation
-
-**Managing Existing Apps:**
-- View all apps with status indicators (🟢 Running, 🔴 Offline)
-- **App ID Display**: Each app shows its unique ID for security library integration
-- Edit any application by selecting it from the dropdown
-- Delete applications with confirmation (removes from permissions too)
-- Monitor app categories and descriptions
-- Copy App IDs for use in the `app_security.py` library
-
-**Automated App Discovery:**
-- Click "🔍 Scan for Unregistered Apps" to find running apps on ports 8502-8600
-- Results are cached for 1 minute for performance
-- Automatically excludes already registered ports
-- Direct "Open" buttons to launch unregistered apps
-- Clear cache button for fresh scans
-
-#### 2. **Complete User Management**
-Navigate to **Admin Panel → Manage Users**
-
-![User Management](images/user-management.png)
-
-**Creating/Editing Users:**
-- Select "Create New User" or choose existing user from dropdown
-- Configure username (locked when editing), full name, email
-- Set role (admin/user) and assign to groups (comma-separated)
-- Password management: optional updates (leave empty to keep current)
-- Form pre-populates all fields when editing
-
-**User Overview:**
-- Visual user cards showing username, full name, and email
-- Role and group membership display
-- Activity status (🟢 Active, 🔴 Inactive)
-- Last login timestamps with formatted dates
-- Individual delete buttons with safety protections
-
-**Safety Features:**
-- Cannot delete admin user or currently logged-in user
-- Protected users show 🔒 icon instead of delete button
-- Automatic cleanup removes users from all groups when deleted
-- Transaction safety prevents data corruption
-
-#### 3. **Permission Management**
-Navigate to **Admin Panel → Groups & Permissions**
-
-![Permission Management](images/permissions.png)
-
-**Setting App Permissions:**
-- Select application from dropdown
-- Choose which user groups can access the app
-- **🌐 Public (All Users)**: Select this option to make an app accessible to ALL users, regardless of group membership
-- Multi-select interface with current permissions pre-selected
-- Save changes with immediate effect
-- Visual feedback for successful updates
-
-**Access Levels:**
-- **🌐 Public Access**: App is accessible to all users (great for common tools, dashboards everyone needs)
-- **🔒 Group Access**: App is only accessible to users in specific groups  
-- **⚠️ No Access**: App is not accessible to any users
-
-#### 4. **System Monitoring**
-- **Dashboard Statistics**: Total apps, running apps, total users (admin view)
-- **Port Status Caching**: 30-second cache for app status checks
-- **Performance Metrics**: Scan timing and success rates
-- **User Activity**: Login timestamps and activity monitoring
-
-### For Users
-
-![User Dashboard](images/user-dashboard.png)
-
-#### 1. **Accessing Applications**
-- **Dashboard View**: See all applications you have permission to access
-- **Smart Filtering**: Search by name, description, or category
-- **Category Filtering**: Filter apps by category (General, Analytics, ML/AI, etc.)
-- **Status Indicators**: Know which apps are running (🟢) or offline (🔴)
-
-#### 2. **Launching Applications**
-- Click **"🚀 Launch App"** on running applications
-- Apps open in new browser tabs with secure access tokens
-- Portal page automatically refreshes to renew tokens after launching
-- Only applications you have group permissions for are displayed
-- Secure access through FastAPI proxy server (port 8000)
-
-#### 3. **User Experience Features**
-- **Responsive Design**: Works on desktop, tablet, and mobile
-- **Real-time Updates**: Status refreshes automatically
-- **Performance Optimized**: Fast loading with intelligent caching
-- **Modern Interface**: Professional design with smooth interactions
-
-## Architecture
-
-### System Overview
-The Streamlit Portal uses a multi-component architecture that ensures secure, scalable application management:
-
-- **Portal Server** (Port 8501): Main application for user management and authentication
-- **Proxy Server** (Port 8000): Secure app access with session validation
-- **Database Layer**: SQLite database for user data and session management
-- **Streamlit Applications** (Port 8502+): Individual apps with integrated security
-
-### Application Flow
-The following sequence diagram illustrates the complete user journey from login to secure app access:
-
-![Sequence Diagram](images/sequence_diagram.svg)
-
-### Key Security Checkpoints
-1. **Authentication**: User login with bcrypt password validation
-2. **Session Management**: Secure cookie-based session tracking
-3. **Permission Validation**: Group-based app access control
-4. **Token Generation**: Single-use access tokens with session binding
-5. **Proxy Validation**: Multi-layer security verification
-6. **App Protection**: Individual app security with ID validation
-
-## Network Configuration
-
-### Multi-User Network Setup
-
-For teams and enterprise environments where multiple users need access:
-
-**Network Requirements:**
-- **Same Network**: The server hosting the portal must be on the same local network (LAN) as the users
-- **Port Access**: Ensure ports 8501 (portal) and 8000 (proxy) are accessible across the network
-- **Firewall**: Configure firewall rules to allow traffic on these ports if needed
-
-**Access Methods:**
-- **Local Development**: `http://localhost:8501` (single machine)
-- **Team Access**: `http://192.168.1.100:8501` (replace with your server's IP)
-- **Corporate Network**: `http://10.0.1.50:8501` (corporate IP range)
-
-**Finding Your Server IP:**
-```bash
-# On Windows
-ipconfig
-
-# On macOS/Linux  
-ifconfig
-# or
-ip addr show
+```
+Browser
+  |
+Gate (FastAPI), the only part that listens on the network
+  |-- setup, sign-in, password and sign-out pages
+  |-- checks the session and access, then passes HTTP and WebSocket on
+  |
+  |--> Portal pages (Streamlit)   127.0.0.1, private port
+  |--> Your apps                  127.0.0.1:8501, 127.0.0.1:7860, ...
 ```
 
-**Example Network Setup:**
+Each app gets its own public port, from 9101 to 9120. Open these and 8500 in your firewall. An app keeps its port, and `/app/<name>` on the portal always leads to it.
+
+With a domain, you can use names instead of ports. Set `base_domain = "portal.example"` and point `portal.example` and `*.portal.example` at the machine. Apps are then at `<name>.portal.example`, all on one port.
+
+## Settings
+
+Session length, the limit for "slow" and how long activity is kept are on the Settings page. The rest is in `portal.toml` in the data folder. The Settings page shows where that is.
+
+| Name | Default | Meaning |
+|---|---|---|
+| `port` | `8500` | Port of the portal |
+| `listen` | `0.0.0.0` | Address to listen on |
+| `first_app_port`, `app_port_count` | `9101`, `20` | Ports for apps |
+| `base_domain` | empty | Use names instead of ports |
+| `hostnames` | empty | Extra names for this machine, separated by commas |
+| `tls_cert`, `tls_key` | empty | Certificate and key files, for HTTPS |
+| `scan_ports` | `2000-9999` | Where to look for apps |
+
+Each one also works as an environment variable, such as `STREAMLIT_PORTAL_PORT`. The data folder is set with `--data-dir`.
+
+Lost the administrator password? Run `uv run streamlit-portal reset-password <username>` on the machine.
+
+## Security
+
+What the portal protects: your apps, from people on the network who have not signed in, and from people who are signed in but not in the right group.
+
+- Passwords are stored with Argon2id. Session tokens are random and only their hash is stored.
+- The gate never passes the session cookie on to an app.
+- A session only works from the network address where it started. See below.
+- Requests that change something, and WebSockets, are refused when they come from another web address, including from one app to another. Apps cannot show each other in a frame.
+- `Forwarded`, `X-Forwarded-*` and the usual headers for a signed-in user, such as `Remote-User`, `X-WebAuth-User` and `X-Auth-Request-*`, are removed. The gate then writes its own `X-Forwarded-*`. If your app trusts another header, make sure it is not one that visitors can send.
+- Administrators enter a port, never an address. The gate only connects to this machine.
+- Wrong passwords lead to growing delays, for the account and for the address.
+- A changed password ends every session, including a sign-in that is still under way.
+- When someone loses access, their open apps close within a few seconds.
+- If the database cannot be read, every request is refused.
+
+**People sign in again when their network address changes**, for example after moving to another Wi-Fi network or turning a VPN on or off. This applies to everyone and cannot be turned off. The reason: browsers send the session cookie to every port of the portal's machine, not only to the portal. Another program on that machine could receive the cookie, and without this rule it could use it to sign in as that person from anywhere.
+
+What it does not protect:
+
+- **Without HTTPS, passwords cross the network unencrypted.** Set a certificate if you do not trust the network.
+- Anyone who can run programs on the machine can reach the apps directly.
+- The address rule does not help between people who reach the portal from the same address, such as behind a reverse proxy or a shared internet connection.
+- With ports, all apps share one host name. Cookies that an app's own scripts can read are visible to the other apps, and an app can set cookies that another app receives. Use `base_domain` if your apps do not trust each other.
+- An app can open a link to another app in a tab. Without HTTPS it can also load addresses of another app as images or scripts, because browsers then do not say where such a request comes from. An app should not change anything on a plain GET request.
+- Someone with many network addresses can keep an account waiting for people who sign in from a new address. Addresses that were used before are not affected.
+- There is no second factor and no single sign-on.
+
+The code has tests for each of these defences. It has not been audited by anyone.
+
+## When to use something else
+
+- [Authentik](https://goauthentik.io/) or [Authelia](https://www.authelia.com/), if you need single sign-on or a second factor.
+- [OpenRun](https://github.com/openrundev/openrun), if you want to deploy apps from git.
+- [Posit Connect](https://posit.co/products/enterprise/connect/), if you want a commercial product that hosts the apps.
+
+The gate is written in Python. It suits a small team, not heavy traffic. On the development machine it added about 3 ms to a small request and 0.3 ms to a WebSocket message and its answer, with one client at a time. `tests/overhead.py` measures this.
+
+## Work on it
+
 ```
-Corporate Network (10.0.1.0/24)
-├── Server: 10.0.1.50 (Running portal on port 8501)
-├── User 1: 10.0.1.101 (Accesses http://10.0.1.50:8501)
-├── User 2: 10.0.1.102 (Accesses http://10.0.1.50:8501)
-└── User 3: 10.0.1.103 (Accesses http://10.0.1.50:8501)
-```
-
-**Security Considerations:**
-- The portal automatically uses the server's IP for all internal communications
-- All Streamlit apps must run on the same server for security and network access
-- Apps are accessed through the secure proxy server (port 8000) with session validation
-
-## Configuration & Customization
-
-### File Structure
-```
-streamlit-portal-server/
-├── app.py                    # Main Streamlit portal application
-├── database.py              # Database operations and models  
-├── utils.py                 # Utility functions and helpers
-├── app_security.py          # Security library for protecting individual apps
-├── proxy_server.py          # FastAPI proxy server for secure app access
-├── run_demo.py              # Demo startup script with sample apps
-├── requirements.txt         # Python dependencies
-├── pyproject.toml           # Modern Python project configuration
-├── .streamlit/
-│   └── config.toml         # Streamlit theme configuration
-├── demo_apps/              # Sample applications with security integration
-│   ├── demo_app_1.py       # Analytics Dashboard (App ID 1)
-│   └── demo_app_2.py       # ML Model Playground (App ID 2)
-├── app_images/             # Uploaded app images (auto-created)
-├── portal.db              # SQLite database (auto-created)
-└── README.md              # This documentation
-```
-
-### Database Configuration
-- **SQLite database** (`portal.db`) created automatically on first run
-- **Automatic migrations** handle schema updates
-- **Foreign key constraints** ensure data integrity
-- **Indexed queries** for optimal performance
-
-### Theme Customization
-The portal uses a custom theme defined in `.streamlit/config.toml`:
-
-```toml
-[theme]
-base = "light"
-primaryColor = "#888888"           # Light gray for button text/interactions
-backgroundColor = "#ffffff"        # Clean white background
-secondaryBackgroundColor = "#f8f9fa"  # Subtle gray for cards
-textColor = "#2c3e50"              # Professional dark gray
-linkColor = "#2980b9"              # Theme blue for links
-```
-
-### Port Range Configuration
-Modify the scanning range in `display_unregistered_ports()`:
-```python
-# Scan ports 8502-8600 (default)
-unregistered_ports = scan_unregistered_ports_cached(8502, 8600, registered_ports)
-```
-
-### Categories Customization
-Add new categories in `manage_apps_tab()`:
-```python
-category = st.selectbox("Category", 
-    ["General", "Analytics", "ML/AI", "Dashboard", "Tools", "Games", "Your-Category"])
-```
-
-## Development & Testing
-
-### Running Multiple Test Apps
-Test the portal with multiple Streamlit applications:
-
-1. **Create test applications**:
-   ```bash
-   mkdir test_apps && cd test_apps
-   mkdir app1 app2 app3
-   ```
-
-2. **Create simple test apps**:
-   ```python
-   # test_apps/app1/main.py
-   import streamlit as st
-   st.title("Analytics Dashboard")
-   st.write("Sample analytics application")
-   st.bar_chart({"data": [1, 2, 3, 4, 5]})
-   ```
-
-3. **Run on different ports**:
-   ```bash
-   # Terminal 1
-   cd test_apps/app1 && streamlit run main.py --server.port 8502
-   
-   # Terminal 2  
-   cd test_apps/app2 && streamlit run main.py --server.port 8503
-   
-   # Terminal 3
-   cd test_apps/app3 && streamlit run main.py --server.port 8504
-   ```
-
-4. **Configure in portal**:
-   - Login as admin
-   - Use "Scan for Unregistered Apps" to auto-discover
-   - Register apps with proper names, descriptions, and categories
-   - Create user groups and set permissions
-   - Test access with different user accounts
-
-## Security Features
-
-### Enterprise-Grade Security
-The Streamlit Portal implements multiple layers of security to protect against unauthorized access and ensure safe application deployment in enterprise environments.
-
-### Multi-Layer Authentication
-- **Session-Based Security**: Advanced session management with secure token validation
-- **Anti-Sharing Protection**: URLs cannot be shared between users or browsers
-- **Automatic Token Expiration**: Access tokens expire automatically and are single-use only
-- **Session Binding**: All access is cryptographically tied to authenticated portal sessions
-- **Logout Protection**: When users log out, all their active sessions become invalid immediately
-
-### Secure Access Control
-- **Portal Session Validation**: Database-backed session verification prevents unauthorized access
-- **Token-to-Session Binding**: Access tokens are permanently linked to the portal session that created them
-- **Cross-Platform Security**: Works reliably across different browsers and devices
-- **Non-Repudiation**: Clear audit trail of who accessed what and when
-
-### Application Protection with App ID Security
-Each Streamlit application can be secured using the included security library with mandatory app ID validation:
-
-```python
-from app_security import require_portal_access
-
-# At the top of your Streamlit app (after page config)
-require_portal_access(app_id=123)  # MUST match your app's ID from the portal database
+uv sync --group frameworks
+uv run pytest                 # everything, needs Edge, Chrome or Playwright's Chromium
+uv run pytest -m "not e2e"    # without a browser
+uv run mypy
+uv run ruff check
+uv run python tests/demo.py demo-data    # the portal with sample people and apps
 ```
 
-**How App ID Security Works:**
+The code is in `src/streamlit_portal`: `core` holds the rules and storage, `gate` the proxy, `watch` the background checks and `ui` the pages. The last three use `core` and never each other.
 
-1. **Portal Database Registration**: Each app registered in the portal gets a unique numeric ID
-2. **Security Library Integration**: Apps use `app_security.py` with their specific app ID
-3. **ID Matching Validation**: The portal validates that the requested app ID matches the authenticated session token
-4. **Access Denial**: If app IDs don't match, access is immediately denied, if tokens don't match or are expired, denied
+The screenshots come from `tests/demo.py`. The people, apps and history in it are made up, and the network warning is simulated.
 
-**Setting Up App Security:**
+Version 1 worked differently and its data cannot be imported. It stays available at the [`v1` tag](https://github.com/guinacio/streamlit-portal-server/tree/v1).
 
-1. **Register your app** in the Portal Admin Panel → Manage Apps
-2. **Note the App ID** displayed in the management interface (see admin guide below)
-3. **Add security to your Streamlit app:**
-   ```python
-   import streamlit as st
-   from app_security import require_portal_access
-   
-   # Page config first
-   st.set_page_config(page_title="My App", page_icon="📊")
-   
-   # Security check with your app's ID - CRITICAL: Use the correct ID!
-   require_portal_access(app_id=123)  # Replace 123 with your actual app ID
-   
-   # Your app code continues here
-   st.title("My Secure Application")
-   ```
+## Licence
 
-4. **Deploy your app** on the port specified in the portal registration
-
-**Security Benefits:**
-- **Prevents unauthorized access** even with valid portal sessions
-- **App-specific access control** - users can only access apps they have permissions for
-- **ID spoofing protection** - apps cannot impersonate other applications
-- **Database-backed validation** - all access is verified against the portal database
-
-### Security Best Practices
-
-#### Authentication Security
-- **bcrypt password hashing** with salt for secure storage
-- **Session management** prevents unauthorized access
-- **Role-based permissions** limit access based on user roles
-- **Input validation** on all user inputs to prevent injection attacks
-- **Secure session cookies**
-
-#### Database Security  
-- **Parameterized queries** prevent SQL injection
-- **Foreign key constraints** maintain data integrity
-- **Transaction safety** ensures atomic operations
-- **Connection management** with proper cleanup
-- **Session state protection** with database validation
-
-#### Access Security
-- **Group-based permissions** for granular access control
-- **Public/private app designation** with clear security boundaries
-- **Admin privilege separation** with protected account controls
-- **Automatic session cleanup** removes expired sessions
-- **Single-use tokens** prevent replay attacks
-
-#### Network Security
-- **Port scanning protection** with controlled discovery ranges
-- **HTTP verification** ensures only legitimate applications are discovered
-- **Cross-origin protection** prevents unauthorized embedding
-- **Secure proxy architecture** with cookie-based session management
-
-#### File Security
-- **Image upload validation** (type, size restrictions)
-- **Path sanitization** prevents directory traversal
-- **Secure file storage** in designated directories
-- **File type restrictions** with automatic processing
-
-## Troubleshooting
-
-### Common Issues & Solutions
-
-1. **"No apps found" / Empty Dashboard**
-   - Verify Streamlit apps are running on expected ports
-   - Check user has group permissions for apps
-   - Confirm apps are registered in admin panel
-   - Use "Scan for Unregistered Apps" to auto-discover
-
-2. **Authentication Problems**
-   - Verify username/password spelling and case sensitivity
-   - Check user account is active (not disabled)
-   - Try with default admin credentials
-   - Check database permissions and file access
-
-3. **Port Scanning Issues**
-   - Ensure ports 8502-8600 are not blocked by firewall
-   - Check if services are actually Streamlit apps (HTTP verification)
-   - Clear scan cache if results seem stale
-   - Verify multithreading isn't blocked by system limits
-
-4. **Image Upload Problems**
-   - Check `app_images/` directory is writable
-   - Verify file format (PNG, JPG, JPEG only)
-   - Ensure PIL/Pillow is correctly installed
-   - Check file size limits (images are auto-resized)
-
-5. **Database Errors**
-   - Ensure directory is writable for SQLite file creation
-   - Check `portal.db` file permissions
-   - Verify no conflicting database connections
-   - Restart application if database is locked
-
-6. **Theme/UI Issues**
-   - Verify `.streamlit/config.toml` file is present
-   - Clear browser cache to refresh CSS
-   - Check for JavaScript console errors
-   - Ensure Streamlit version supports theme features
-
-7. **Network Access Issues**
-   - Verify server and users are on the same network (LAN)
-   - Check firewall settings for ports 8501 and 8000
-   - Confirm server IP address is accessible from user machines
-   - Test with `ping [SERVER-IP]` from user machines
-   - Ensure no network restrictions block HTTP traffic
-
-## Contributing
-
-We welcome contributions! Here's how to get involved:
-
-### Reporting Issues
-- Use GitHub Issues with detailed reproduction steps
-- Include system information (OS, Python version, Streamlit version)
-- Provide logs and error messages when applicable
-
-### Suggesting Features
-- Check existing issues for similar requests
-- Provide detailed use cases and expected behavior
-- Consider backwards compatibility and security implications
-
-### Code Contributions
-- Write tests for new features
-- Update documentation for changes
-- Use consistent code style and commenting
-
-## License
-
-This project is open source and available under the **MIT License**.
-
-## Acknowledgments
-
-Built with these amazing technologies:
-
-- **[Streamlit](https://streamlit.io/)** - The powerful Python web app framework
-- **[SQLite](https://sqlite.org/)** - Lightweight, reliable database engine  
-- **[bcrypt](https://github.com/pyca/bcrypt)** - Secure password hashing
-- **[Pillow](https://python-pillow.org/)** - Python image processing library
-- **[pandas](https://pandas.pydata.org/)** - Data manipulation and analysis
-
+MIT. The bundled font is [Selawik](https://github.com/microsoft/Selawik), under the SIL Open Font License.

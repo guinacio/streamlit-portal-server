@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+{% if refresh %}<meta http-equiv="refresh" content="{{ refresh }}">{% endif %}
+<title>{% block title %}{% endblock %} - Streamlit Portal</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%231d4fd7' stroke-width='2'%3E%3Cpath d='M6 21V3h12v18M3 21h18M14 12v.2'/%3E%3C/svg%3E">
+<style nonce="{{ nonce }}">
+{% for weight, file in fonts %}@font-face{font-family:Selawik;font-weight:{{ weight }};src:url({{ portal }}/_gate/fonts/{{ file }}) format("truetype");font-display:swap}
+{% endfor %}
+*{box-sizing:border-box;margin:0}
+body{font:16px/1.5 Selawik,"Segoe UI",sans-serif;color:#17233a;background:#eaf0f7;min-height:100vh;display:grid;place-items:center;padding:24px}
+main{width:100%;max-width:400px;background:#fff;border:1px solid #d5deea;border-radius:12px;padding:32px}
+.brand{display:flex;gap:10px;align-items:center;font-weight:600;margin-bottom:26px}
+.brand svg{color:#1d4fd7}
+h1{font-size:26px;line-height:1.2;font-weight:700;letter-spacing:-.4px}
+h1+p{color:#5a6a84;margin-top:6px}
+form{margin-top:22px;display:grid;gap:16px}
+label{display:grid;gap:6px;font-size:14px;font-weight:600}
+label small{font-weight:400;color:#5a6a84;font-size:13px}
+input{font:inherit;font-weight:400;font-size:16px;height:44px;border:1px solid #b9c6d7;border-radius:8px;padding:0 12px;color:inherit;background:#fff;width:100%}
+input:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid #6aa5ff;outline-offset:2px}
+button,.button{font:inherit;font-weight:600;min-height:44px;border:0;border-radius:8px;background:#1d4fd7;color:#fff;cursor:pointer;display:grid;place-items:center;text-decoration:none;padding:0 18px;width:100%}
+button:hover,.button:hover{background:#1843ba}
+.quiet{background:#fff;color:#17233a;border:1px solid #b9c6d7}.quiet:hover{background:#f3f6fa}
+.error{background:#fdecef;color:#8e1f33;border-radius:8px;padding:11px 13px;margin-top:20px;font-size:15px}
+.actions{margin-top:24px;display:grid;gap:10px}
+code{font-family:Consolas,monospace;font-size:14px}
+</style>
+</head>
+<body>
+<main>
+<div class="brand"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 21V3h12v18M3 21h18M14 12v.2"/></svg>Streamlit Portal</div>
+{% block body %}{% endblock %}
+</main>
+</body>
+</html>
