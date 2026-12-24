@@ -132,7 +132,7 @@ The code is in `src/streamlit_portal`: `core` holds the rules and storage, `gate
 
 The screenshots come from `tests/demo.py`. The people, apps and history in it are made up, and the network warning is simulated.
 
-Version 1 worked differently and its data cannot be imported.
+Version 1 worked differently and its data cannot be imported. It stays available at the [`v1` tag](https://github.com/guinacio/streamlit-portal-server/tree/v1).
 
 ## Licence
 
